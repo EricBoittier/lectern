@@ -41,6 +41,16 @@ def paragraphs(text: str) -> list[str]:
     return result
 
 
+_BULLET = re.compile(r"\s*(?:•|\d+\.) ")
+
+
+def _wrap_line(line: str, width: int) -> list[str]:
+    """Wrap one preformatted line; list items get a hanging indent."""
+    bullet = _BULLET.match(line)
+    hang = " " * min(bullet.end(), width // 2) if bullet else ""
+    return textwrap.wrap(line, width, subsequent_indent=hang) or [""]
+
+
 def wrap(paras: list[str], width: int) -> list[tuple[int, str]]:
     """Wrap paragraphs to ``width`` columns.
 
@@ -56,7 +66,7 @@ def wrap(paras: list[str], width: int) -> list[tuple[int, str]]:
                 if len(line) <= width:
                     out.append((index, line))
                 else:
-                    out.extend((index, chunk) for chunk in textwrap.wrap(line, width) or [""])
+                    out.extend((index, chunk) for chunk in _wrap_line(line, width))
         else:
             out.extend((index, line) for line in textwrap.wrap(para, width) or [""])
         out.append((index, ""))

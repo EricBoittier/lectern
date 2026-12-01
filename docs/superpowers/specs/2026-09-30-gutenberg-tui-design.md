@@ -1,5 +1,8 @@
 # Gutenberg TUI — design
 
+> The app has since grown beyond this spec: mirrors of gutenberg.org, Wikimedia
+> wikis and the Internet Archive are supported. See the README.
+
 A terminal application for browsing, searching and reading Project Gutenberg
 books, with a personal shelf of locally saved books. No authentication of any
 kind against gutenberg.org (the site has none; nothing is sent besides plain

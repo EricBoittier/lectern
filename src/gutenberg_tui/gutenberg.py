@@ -1,57 +1,93 @@
-"""HTTP access to gutenberg.org. Plain GETs, no authentication."""
+"""HTTP access to Project Gutenberg, falling back to its official mirrors."""
 
 from __future__ import annotations
 
+import gzip
+import time
 from pathlib import Path
-from typing import Callable
+from urllib.parse import urlsplit
 
 import httpx
 
-CATALOG_URL = "https://www.gutenberg.org/cache/epub/feeds/pg_catalog.csv"
-USER_AGENT = "gutenberg-tui/0.1 (+https://github.com/simontjell/gutenberg-tui)"
+from gutenberg_tui import net
+from gutenberg_tui.net import BookNotAvailable, Progress, ServiceUnavailable
 
-Progress = Callable[[int, int | None], None]
+__all__ = ["BookNotAvailable", "fetch_book", "fetch_catalog", "read_book"]
+
+MAIN = "https://www.gutenberg.org"
+MIRRORS = ("https://gutenberg.pglaf.org", "https://aleph.pglaf.org")
+CATALOG_PATH = "/cache/epub/feeds/pg_catalog.csv.gz"
+DEFAULT_BACKOFF = 600.0
+
+_down_until: dict[str, float] = {}  # host -> monotonic time
 
 
-class BookNotAvailable(Exception):
-    """The book has no plain-text edition."""
+def book_text_urls(book_id: int) -> list[str]:
+    path = f"/cache/epub/{book_id}/pg{book_id}.txt"
+    return [f"{MAIN}/ebooks/{book_id}.txt.utf-8"] + [mirror + path for mirror in MIRRORS]
 
 
-def book_text_url(book_id: int) -> str:
-    return f"https://www.gutenberg.org/ebooks/{book_id}.txt.utf-8"
+def catalog_urls() -> list[str]:
+    return [base + CATALOG_PATH for base in (MAIN, *MIRRORS)]
 
 
-def _download(url: str, dest: Path, progress: Progress | None = None) -> Path:
-    tmp = dest.with_suffix(dest.suffix + ".part")
-    with httpx.Client(follow_redirects=True, timeout=60.0, headers={"User-Agent": USER_AGENT}) as client:
-        with client.stream("GET", url) as response:
-            if response.status_code == 404:
-                raise BookNotAvailable(url)
-            response.raise_for_status()
-            total = response.headers.get("Content-Length")
-            total_bytes = int(total) if total else None
-            done = 0
-            with open(tmp, "wb") as handle:
-                for chunk in response.iter_bytes(65536):
-                    handle.write(chunk)
-                    done += len(chunk)
-                    if progress:
-                        progress(done, total_bytes)
-    tmp.replace(dest)
-    return dest
+def _mark_down(host: str, response: httpx.Response | None = None) -> None:
+    """Do not ask ``host`` again for a while, as told by Retry-After."""
+    asked = net.retry_after(response) if response is not None else None
+    delay = DEFAULT_BACKOFF if asked is None else asked
+    _down_until[host] = time.monotonic() + delay
+
+
+def _get_first(urls: list[str], progress: Progress | None = None) -> bytes:
+    """GET the first URL that works.
+
+    A 404 from gutenberg.org itself is final; mirrors may merely be behind.
+    """
+    hosts = {url: urlsplit(url).hostname or "" for url in urls}
+    now = time.monotonic()
+    usable = [url for url in urls if _down_until.get(hosts[url], 0) <= now]
+    errors: list[str] = []
+    missing = False
+    for url in usable or urls:  # everything marked down: try anyway
+        host = hosts[url]
+        try:
+            data = net.get_bytes(url, progress)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in (404, 410):
+                if url.startswith(MAIN):
+                    raise BookNotAvailable(url) from exc
+                missing = True
+                continue
+            _mark_down(host, exc.response)
+            errors.append(net.describe(exc))
+        except httpx.TransportError as exc:
+            _mark_down(host)
+            errors.append(f"{host}: {net.describe(exc)}")
+        else:
+            return data
+    if missing and not errors and usable == urls:
+        raise BookNotAvailable(urls[0])
+    if missing:
+        errors.append("not found on the mirrors")
+    raise ServiceUnavailable("; ".join(errors))
 
 
 def fetch_catalog(dest: Path, progress: Progress | None = None) -> Path:
-    return _download(CATALOG_URL, dest, progress)
+    data = _get_first(catalog_urls(), progress)
+    if data[:2] == b"\x1f\x8b":
+        data = gzip.decompress(data)
+    if not data.lstrip(b"\xef\xbb\xbf").startswith(b"Text#"):
+        raise ServiceUnavailable("the server did not return the catalogue")
+    return net.write_atomic(dest, data)
 
 
 def fetch_book(book_id: int, dest: Path, progress: Progress | None = None) -> Path:
-    return _download(book_text_url(book_id), dest, progress)
+    return net.write_atomic(dest, _get_first(book_text_urls(book_id), progress))
 
 
 def read_book(path: Path) -> str:
     data = path.read_bytes()
-    for encoding in ("utf-8", "latin-1"):
+    for encoding in ("utf-8-sig", "latin-1"):
         try:
             return data.decode(encoding)
         except UnicodeDecodeError:

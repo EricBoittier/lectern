@@ -1,9 +1,9 @@
 # gutenberg-tui
 
-A terminal UI for [Project Gutenberg](https://www.gutenberg.org): browse and
-search the catalogue, read books in the terminal, search inside a book, and
-keep a personal shelf of books saved locally. No account or login is involved;
-the app only makes plain HTTP GETs against gutenberg.org.
+A terminal UI for [Project Gutenberg](https://www.gutenberg.org), Wikipedia,
+Wikisource, Wikibooks and the [Internet Archive](https://archive.org): search,
+read in the terminal, search inside a text, and keep a personal shelf saved
+locally. No account or login is involved; the app only makes plain HTTP GETs.
 
 ![Searching for Jane Austen, reading and searching inside a book, the shelf and the browse screen](docs/demo.gif)
 
@@ -13,12 +13,35 @@ Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/).
 
 ```bash
 uv sync
-uv run gutenberg-tui
+./run.sh
 ```
 
-On first start the app downloads the Gutenberg catalogue (about 21 MB) and
+On first start the app downloads the Gutenberg catalogue (about 6 MB) and
 indexes it locally. It refreshes the catalogue in the background when it is
-more than a week old, or on demand with `r`.
+more than a week old, or on demand with `r`. When gutenberg.org is down, the official pglaf.org mirrors
+are used instead.
+
+If `uv run gutenberg-tui` says `No module named 'gutenberg_tui'`, the repository
+is probably in a folder synced by iCloud. iCloud marks everything in `.venv` as
+hidden, and Python then ignores the editable install. Keep the environment
+outside the synced folder:
+
+```bash
+rm -rf .venv
+uv venv ~/.local/share/venvs/gutenberg-tui
+ln -s ~/.local/share/venvs/gutenberg-tui .venv
+uv sync
+```
+
+## Sources
+
+- Gutenberg: searched instantly in the local catalogue.
+- Wikipedia, Wikisource, Wikibooks: searched online, in the language chosen
+  with `l`. Works split into chapter pages are downloaded whole, at most one
+  chapter per second to respect Wikimedia's rate limits (Dracula: 2 minutes).
+- Internet Archive: the plain text (usually OCR, so expect scanning errors) of
+  freely downloadable items. Lending-library items are left out. Results are
+  the most downloaded first.
 
 ## Keys
 
@@ -27,6 +50,9 @@ Search screen
 | Key | Action |
 |-----|--------|
 | type | search title, author, subject, bookshelf (prefix matching) |
+| `enter` | in the search box: search an online source |
+| `ctrl+t` | next source (in the results also `t` / `T`) |
+| `l` | wiki language (in the results) |
 | `↓` / `enter` | move from the search box to the results |
 | `/` | back to the search box |
 | `enter` | read the highlighted book |
@@ -57,9 +83,10 @@ match. Reading positions are remembered for books on the shelf.
 
 ## Data
 
-Everything lives in `~/.local/share/gutenberg-tui/` (or the directory named by
+Everything lives in `~/.local/share/gutenberg-tui/` on Linux,
+`~/Library/Application Support/gutenberg-tui/` on macOS (or the directory named by
 `GUTENBERG_TUI_DATA`): `catalog.db` holds the catalogue index, the shelf and
-reading positions; `books/<id>.txt` holds downloaded books. Books you have
+reading positions; `books/` holds downloaded texts. Books you have
 opened once or added to the shelf can be read offline.
 
 ## Development

@@ -32,6 +32,7 @@ class Shelf:
     def remove(self, book_id: int) -> None:
         with self.conn:
             self.conn.execute("DELETE FROM shelf WHERE book_id = ?", (book_id,))
+            self.conn.execute("DELETE FROM remote_books WHERE id = ?", (book_id,))
 
     def contains(self, book_id: int) -> bool:
         return (
@@ -40,12 +41,15 @@ class Shelf:
         )
 
     def list(self) -> list[ShelfEntry]:
+        columns = ", ".join(f"b.{column}" for column in _COLUMNS.split(", "))
         rows = self.conn.execute(
             f"""
-            SELECT {', '.join('b.' + c for c in _COLUMNS.split(', '))},
-                   s.added_at, s.position
+            SELECT {columns}, 'gutenberg' AS source, '' AS key, s.added_at, s.position
             FROM shelf s JOIN books b ON b.id = s.book_id
-            ORDER BY s.added_at DESC
+            UNION ALL
+            SELECT {columns}, b.source, b.key, s.added_at, s.position
+            FROM shelf s JOIN remote_books b ON b.id = s.book_id
+            ORDER BY added_at DESC
             """
         ).fetchall()
         return [

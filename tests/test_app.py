@@ -1,6 +1,8 @@
+import threading
+
 import pytest
 
-from gutenberg_tui import paths
+from gutenberg_tui import net, paths, sources
 from gutenberg_tui.app import BookList, BookView, GutenbergApp, MainScreen, ReaderScreen, ShelfScreen
 from gutenberg_tui.text import strip_boilerplate
 
@@ -76,3 +78,75 @@ async def test_open_reader_search_and_shelf(app):
         await pilot.pause(0.5)
         assert isinstance(app.screen, ReaderScreen)
         assert app.screen.query_one(BookView).top_paragraph == app.shelf.get_position(84)
+
+
+async def test_online_source_search_read_and_shelve(app, monkeypatch):
+    book = sources._remote_book("wikipedia", "en:Turtle", "Turtle", subjects="Reptile")
+    queries = []
+
+    def search(source, query, language="en", tick=None):
+        queries.append((source, query, language))
+        return [book]
+
+    def fetch(book, dest, progress=None):
+        progress(1, 2)
+        dest.write_text("Turtle\n\nTurtles are reptiles.")
+
+    monkeypatch.setattr(sources, "search", search)
+    monkeypatch.setattr(sources, "fetch", fetch)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.press("ctrl+t")
+        await pilot.press(*"turtle")
+        await pilot.pause(0.3)
+        assert app.screen.source == "wikipedia" and queries == []  # waits for enter
+        await pilot.press("enter")
+        await pilot.pause(0.3)
+        assert queries == [("wikipedia", "turtle", "en")]
+        await pilot.press("enter")
+        await pilot.pause(0.5)
+        assert app.screen.query_one(BookView).paras == ["Turtle", "Turtles are reptiles."]
+        await pilot.press("a", "escape", "s")
+        await pilot.pause(0.3)
+        assert app.screen.query_one(BookList).books == [book]
+
+
+async def test_failed_load_returns_to_the_list(app, monkeypatch):
+    def fetch(book, dest, progress=None):
+        raise net.ServiceUnavailable("all down")
+
+    monkeypatch.setattr(sources, "fetch", fetch)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.press(*"quijote")
+        await pilot.pause(0.3)
+        await pilot.press("enter", "enter")
+        await pilot.pause(0.5)
+        assert isinstance(app.screen, MainScreen)
+
+
+async def test_failed_load_after_leaving_keeps_the_screen(app, monkeypatch):
+    release = threading.Event()
+
+    def fetch(book, dest, progress=None):
+        release.wait(5)
+        raise net.ServiceUnavailable("all down")
+
+    monkeypatch.setattr(sources, "fetch", fetch)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.press(*"quijote")
+        await pilot.pause(0.3)
+        await pilot.press("enter", "enter")
+        await pilot.pause(0.2)
+        await pilot.press("escape")
+        release.set()
+        await pilot.pause(0.5)
+        assert isinstance(app.screen, MainScreen)
+
+
+async def test_wiki_language(app):
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.press("down", "l")
+        await pilot.pause()
+        await pilot.press("end", "backspace", "backspace", *"fr", "enter")
+        await pilot.pause()
+        assert isinstance(app.screen, MainScreen)
+        assert app.wiki_language == "fr"

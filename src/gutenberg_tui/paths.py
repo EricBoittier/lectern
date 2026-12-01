@@ -28,4 +28,6 @@ def books_dir() -> Path:
 
 
 def book_path(book_id: int) -> Path:
-    return books_dir() / f"{book_id}.txt"
+    """Texts from other sources than Gutenberg have negative ids."""
+    name = f"{book_id}.txt" if book_id >= 0 else f"remote-{-book_id}.txt"
+    return books_dir() / name

@@ -8,6 +8,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import quote
 from typing import Iterator
 
 SCHEMA = """
@@ -26,9 +27,21 @@ CREATE VIRTUAL TABLE IF NOT EXISTS books_fts USING fts5(
     content='books', content_rowid='id', tokenize='unicode61 remove_diacritics 2'
 );
 CREATE TABLE IF NOT EXISTS shelf (
-    book_id INTEGER PRIMARY KEY REFERENCES books(id),
+    book_id INTEGER PRIMARY KEY,
     added_at TEXT NOT NULL,
     position INTEGER NOT NULL DEFAULT 0
+);
+-- Shelved texts from sources other than Gutenberg; their ids are negative.
+CREATE TABLE IF NOT EXISTS remote_books (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    language TEXT NOT NULL,
+    authors TEXT NOT NULL,
+    subjects TEXT NOT NULL,
+    bookshelves TEXT NOT NULL,
+    issued TEXT NOT NULL,
+    source TEXT NOT NULL,
+    key TEXT NOT NULL
 );
 """
 
@@ -42,6 +55,8 @@ class Book:
     subjects: str
     bookshelves: str
     issued: str
+    source: str = "gutenberg"
+    key: str = ""  # identifies the text within a source other than Gutenberg
 
     @property
     def short_title(self) -> str:
@@ -49,7 +64,12 @@ class Book:
 
     @property
     def url(self) -> str:
-        return f"https://www.gutenberg.org/ebooks/{self.id}"
+        if self.source == "gutenberg":
+            return f"https://www.gutenberg.org/ebooks/{self.id}"
+        if self.source == "archive":
+            return f"https://archive.org/details/{quote(self.key)}"
+        language, _, title = self.key.partition(":")
+        return f"https://{language}.{self.source}.org/wiki/{quote(title.replace(' ', '_'))}"
 
     def label(self) -> str:
         who = f" — {self.authors}" if self.authors else ""
@@ -65,6 +85,8 @@ def _row_to_book(row: sqlite3.Row) -> Book:
         subjects=row["subjects"],
         bookshelves=row["bookshelves"],
         issued=row["issued"],
+        source=row["source"] if "source" in row.keys() else "gutenberg",
+        key=row["key"] if "key" in row.keys() else "",
     )
 
 
@@ -92,6 +114,8 @@ class Catalog:
     def import_csv(self, path: Path | str) -> int:
         """Replace the catalogue with the rows of a pg_catalog.csv file."""
         rows = list(_read_csv(path))
+        if not rows:
+            raise ValueError("the catalogue file contains no books")
         with self.conn:
             self.conn.execute("DELETE FROM books")
             self.conn.executemany(
@@ -109,6 +133,25 @@ class Catalog:
             "SELECT value FROM meta WHERE key = 'catalog_updated_at'"
         ).fetchone()
         return datetime.fromisoformat(row["value"]) if row else None
+
+    def get_meta(self, key: str, default: str) -> str:
+        row = self.conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else default
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self.conn:
+            self.conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (key, value))
+
+    def save_remote(self, book: Book) -> None:
+        """Remember a text from another source so that it can be shelved."""
+        with self.conn:
+            self.conn.execute(
+                f"INSERT OR REPLACE INTO remote_books ({_COLUMNS}, source, key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    book.id, book.title, book.language, book.authors, book.subjects,
+                    book.bookshelves, book.issued, book.source, book.key,
+                ),
+            )
 
     def is_empty(self) -> bool:
         return self.conn.execute("SELECT 1 FROM books LIMIT 1").fetchone() is None
