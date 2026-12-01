@@ -10,6 +10,8 @@
     era:1800..1850             the author was alive then (Gutenberg only)
     sort:new  sort:old  sort:title
     kind:any                   Internet Archive: magazines, comics etc. too
+    kind:pr issue commit user  GitHub; kind:model dataset space paper  Hugging Face
+    owner/name  owner/name/folder  owner/name kind:pr   browse a GitHub repository
 """
 
 from __future__ import annotations
@@ -72,7 +74,7 @@ class Query:
 
     @property
     def empty(self) -> bool:
-        return not (self.positive or self.negative or self.dated or self.era or self.language or self.sort != "relevance")
+        return not (self.positive or self.negative or self.dated or self.era or self.language or self.sort != "relevance" or self.kind)
 
     @property
     def span(self) -> tuple[date, date]:

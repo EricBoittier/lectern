@@ -15,18 +15,20 @@ notes that live in Neovim and Obsidian.
 ## What it does
 
 - **One search box, many sources** — Project Gutenberg, Wikipedia, Wikisource,
-  Wikibooks, the Internet Archive, arXiv, Europe PMC, Hacker News, RSS feeds, and
-  any web page, PDF, EPUB, DOI or arXiv number.
+  Wikibooks, the Internet Archive, arXiv, Europe PMC, Hacker News, GitHub, Hugging
+  Face, RSS feeds, and any web page, PDF, EPUB, DOI or arXiv number.
 - **A search language** — phrases, exclusions, fields, dates, authors' lifetimes.
 - **Formulas** — LaTeX and MathML, drawn in kitty and Ghostty, as Unicode elsewhere.
-- **Notes** — highlights in four colours and a notes panel, mirrored both ways to
-  one Markdown file per text.
+- **Code** — repositories, diffs and pull requests, coloured, with the same notes.
+- **Notes** — highlights in four colours, mirrored both ways to one Markdown file per
+  text, with your own Neovim running beside the page.
+- **Previews** — a summary or the opening lines of whatever is highlighted.
 - **Familiar hands** — Vim keys, a which-key menu, Telescope-like pickers, Flash
   jumps.
 - **Good looks** — kitty's colours, translucency, and image backgrounds that keep
   the text readable.
-- **Offline** — what you have opened stays readable. No account, no tracking; the
-  app only makes plain HTTP GETs.
+- **Offline** — what you have opened stays readable. No tracking; the app only ever
+  reads from servers. Only GitHub uses a login, the one of your `gh` command.
 
 ## Install
 
@@ -63,6 +65,8 @@ after:2020  before:2024-06
 era:1800..1850             the author was alive then (Gutenberg only)
 sort:new  sort:old  sort:title
 kind:any                   Internet Archive: magazines, comics etc. too
+kind:pr issue commit user  GitHub; kind:model dataset space paper  Hugging Face
+owner/name  owner/name/folder  owner/name kind:pr   browse a GitHub repository
 ```
 
 A warning says when a source cannot use a filter. Gutenberg's dates are release
@@ -77,6 +81,14 @@ dates; use `era:` for when the author lived.
 - **Europe PMC** — full text of open-access life-science papers.
 - **Hacker News** — the front page without a query. A story opens with the linked
   article followed by the discussion.
+- **GitHub** — without a query, what the people and projects you follow are doing;
+  words search repositories. `enter` walks into a repository and its folders,
+  `backspace` back out. Pull requests come with description, discussion and diff;
+  `o` lists the files of a diff. Needs the [`gh`](https://cli.github.com) command,
+  logged in with `gh auth login`; Lectern never sees the token and only sends GETs.
+  What you open, private repositories included, is saved like any other text.
+- **Hugging Face** — daily papers and trending repositories without a query; models,
+  datasets, spaces and papers otherwise. Papers open from arXiv.
 - **Feeds** — RSS and Atom, managed with `f`; a site's own address usually works.
 - **`ctrl+o`** — anything else. A DOI opens the open-access full text if arXiv or
   Europe PMC has it, else the publisher's page.
@@ -101,7 +113,8 @@ dates; use `era:` for when the author lived.
 - `c` note on this paragraph, `[` `]` previous/next highlight
 - `m` notes panel (`enter` jump, `e` edit, `x` colour, `d` delete); `ctrl+h` `ctrl+l`
   move between text and panel, `alt+h` `alt+l` resize it
-- `e` notes in the editor, `E` the text in the editor, `O` open in Obsidian
+- `e` notes in your editor beside the text, `E` the text itself; `alt+h` goes back to
+  the text, `e` to the editor. `O` opens the note in Obsidian.
 - `a` shelf, `i` details, `r` download again, `q` back
 
 **Space opens a menu**
@@ -133,7 +146,9 @@ read back when the app regains focus. Everything outside the two `%% lectern %%`
 markers is yours and never changed. Deleting a quote in the file does not delete the
 highlight; use `d` in the notes panel.
 
-The editor is `$VISUAL` or `$EDITOR`, else Neovim. `contrib/nvim` is a small plugin;
+The editor is `$VISUAL` or `$EDITOR`, else Neovim, in a panel beside the text with
+your own configuration; what you save shows up in the text at once. Editors with a
+window of their own open there. `contrib/nvim` is a small plugin;
 with lazy.nvim:
 
 ```lua
@@ -141,8 +156,9 @@ with lazy.nvim:
 ```
 
 `:Lectern [url]` opens the reader in a tab, `:LecternHere` the link under the cursor.
-Inside Neovim, `e` and `E` open ordinary buffers of that Neovim, so plugins that work
-on buffers and selections work on your texts. If `lectern` is not on your `PATH`, set
+Inside Neovim, `e` and `E` open a split of that Neovim instead of a panel. Either way
+they are ordinary buffers, so plugins that work on buffers and selections, AI
+assistants among them, work on your texts and notes. If `lectern` is not on your `PATH`, set
 `vim.g.lectern_command = { "/path/to/lectern/run.sh" }`.
 
 ## Appearance
@@ -180,13 +196,15 @@ uv run python docs/make-demo-gif.py /tmp/lectern-demo   # needs a catalogue ther
 - Texts come from [Project Gutenberg](https://www.gutenberg.org), the
   [Wikimedia](https://www.wikimedia.org) projects, the
   [Internet Archive](https://archive.org), [arXiv](https://arxiv.org),
-  [Europe PMC](https://europepmc.org) and [Hacker News](https://news.ycombinator.com)
-  (search by [Algolia](https://hn.algolia.com)). Thank you to arXiv for use of its
+  [Europe PMC](https://europepmc.org), [GitHub](https://github.com), [Hugging
+  Face](https://huggingface.co) and [Hacker News](https://news.ycombinator.com) (search
+  by [Algolia](https://hn.algolia.com)). Thank you to arXiv for use of its
   open access interoperability.
 - Built with [Textual](https://textual.textualize.io),
   [httpx](https://www.python-httpx.org), [lxml](https://lxml.de),
   [trafilatura](https://trafilatura.readthedocs.io),
-  [pypdf](https://pypdf.readthedocs.io), [Pillow](https://python-pillow.github.io),
+  [pypdf](https://pypdf.readthedocs.io), [pyte](https://pyte.readthedocs.io),
+  [Pygments](https://pygments.org), [markdown-it-py](https://markdown-it-py.readthedocs.io), [Pillow](https://python-pillow.github.io),
   [ziamath](https://ziamath.readthedocs.io), [resvg](https://github.com/linebender/resvg)
   and [pylatexenc](https://pylatexenc.readthedocs.io).
 

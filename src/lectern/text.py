@@ -37,8 +37,10 @@ def paragraphs(text: str) -> list[str]:
 
 def paragraphs_with_formulas(text: str) -> tuple[list[str], dict[int, str]]:
     """Paragraphs, and the LaTeX of those that are displayed formulas."""
-    from lectern import mathtext
+    from lectern import code, mathtext
 
+    if code.language(text) is not None:
+        return _paragraphs(code.strip(text)), {}
     paras = _paragraphs(text)
     return mathtext.split(paras) if mathtext.has_math(text) else (paras, {})
 
@@ -139,6 +141,9 @@ def headings(paras: list[str]) -> list[int]:
     """Indices of paragraphs that look like headings."""
     found = []
     for index, para in enumerate(paras):
+        if para.startswith("■ "):  # a file in a diff
+            found.append(index)
+            continue
         line = " ".join(para.split())
         if not line or len(line) > 80 or para.count("\n") > 2 or "|" in line or "•" in line:
             continue

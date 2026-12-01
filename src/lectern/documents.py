@@ -69,6 +69,8 @@ def extract(document: Document, tick: Tick = no_tick) -> Extracted:
         if b"\0" in data[:4000]:
             raise BookNotAvailable(document.url)
         content = decode(data, document.charset)
+        if kind == "text/markdown" or re.search(r"\.(md|markdown)$", document.url.partition("?")[0], re.I):
+            return Extracted("", markdown(content))
         return Extracted("", content)
     raise BookNotAvailable(document.url)
 
@@ -256,3 +258,14 @@ def reflow_pdf(content: str) -> str:
         if len(line) < 0.5 * usual or (ends_sentence and len(line) < 0.85 * usual):
             out.append("")
     return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip() + "\n"
+
+
+# -- Markdown --------------------------------------------------------------
+
+
+def markdown(source: str) -> str:
+    """Text of a Markdown document, without its front matter."""
+    from markdown_it import MarkdownIt
+
+    source = re.sub(r"\A---\r?\n.*?\r?\n---[ \t]*\r?\n", "", source, flags=re.S)
+    return fragment_text(MarkdownIt("commonmark", {"html": True}).enable("table").render(source))

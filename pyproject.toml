@@ -11,10 +11,13 @@ requires-python = ">=3.12"
 dependencies = [
     "httpx>=0.28.1",
     "lxml>=6.2.1",
+    "markdown-it-py>=4.2.0",
     "pillow>=13.0.0",
     "platformdirs>=4.12.2",
+    "pygments>=2.21.0",
     "pylatexenc>=2.11",
     "pypdf>=7.2.0",
+    "pyte>=0.8.2",
     "resvg-py>=0.5.0",
     "textual>=8.2.8",
     "trafilatura>=2.4.0",

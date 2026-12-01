@@ -103,6 +103,14 @@ class Book:
             return _URLS[self.source] + quote(self.key)
         if self.source == "openalex":
             return f"https://doi.org/{quote(self.key)}" if self.key.startswith("10.") else f"https://openalex.org/{quote(self.key)}"
+        if self.source == "github":
+            from lectern import github
+
+            return github.web_url(self.key)
+        if self.source == "hf":
+            from lectern import huggingface
+
+            return huggingface.web_url(self.key)
         if self.source == "web":
             return self.key
         language, _, title = self.key.partition(":")

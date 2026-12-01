@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import httpx
 
-from lectern import activity, documents, feeds, gutenberg, htmltext, net, news, papers, remote
+from lectern import activity, documents, feeds, github, gutenberg, htmltext, huggingface, net, news, papers, remote
 from lectern import query as queries
 from lectern.catalog import Book
 from lectern.net import BookNotAvailable, Progress
@@ -37,7 +37,8 @@ WEB = "web"
 # The sources that can be searched, in the order of the tabs.
 SEARCHABLE = {
     GUTENBERG: "Gutenberg", **WIKIS, ARCHIVE: "Internet Archive",
-    "arxiv": "arXiv", "epmc": "Europe PMC", "hn": "Hacker News", FEEDS: "Feeds",
+    "arxiv": "arXiv", "epmc": "Europe PMC", "hn": "Hacker News", "github": "GitHub",
+    "hf": "Hugging Face", FEEDS: "Feeds",
 }
 NAMES = {**SEARCHABLE, WEB: "Web"}
 # The filters each source understands; see query.unsupported.
@@ -47,10 +48,12 @@ SUPPORTED = {
     "arxiv": ("dates", "sort", "fields", "exclusion"),
     "epmc": ("dates", "lang", "sort", "fields", "exclusion"),
     "hn": ("dates", "sort", "fields", "exclusion"),
+    "github": ("dates", "lang", "sort", "fields", "exclusion"),
+    "hf": ("sort", "fields"),
     FEEDS: ("dates", "sort", "fields", "exclusion"),
 }
 # Sources that have something to show without a query.
-ALWAYS_LISTED = {GUTENBERG, "hn", FEEDS}
+ALWAYS_LISTED = {GUTENBERG, "hn", "github", "hf", FEEDS}
 # Sources whose long works are split into subpages (Dracula/Chapter 1, ...).
 SPLIT_WORKS = {"wikisource", "wikibooks"}
 
@@ -86,14 +89,15 @@ def search(
         return feeds.latest(subscriptions or [], query, tick, warn)
     if not query.words and not (source in ("arxiv", "epmc", ARCHIVE) and not query.empty) and source not in ALWAYS_LISTED:
         return []
+    if source == "github":
+        return github.search(query, tick)
     with net.client() as http:
         if source in WIKIS:
             return _search_wiki(http, source, query, language, tick)
         if source == ARCHIVE:
             return _search_archive(http, query, tick)
         searches = {
-            "arxiv": papers.search_arxiv, "epmc": papers.search_epmc,
-            "hn": news.search,
+            "arxiv": papers.search_arxiv, "epmc": papers.search_epmc, "hn": news.search, "hf": huggingface.search,
         }
         if source in searches:
             return searches[source](http, query, tick)
@@ -226,6 +230,10 @@ def fetch(book: Book, dest: Path, progress: Progress | None = None) -> Path:
             content = papers.epmc_text(http, book.key, tick)
         elif book.source == "hn":
             content = news.fetch_text(http, book.key, progress, tick)
+        elif book.source == "github":
+            content = github.fetch_text(book.key, tick)
+        elif book.source == "hf":
+            content = huggingface.fetch_text(http, book.key, tick)
         elif book.source == WEB:
             content = _web_text(http, book, progress, tick)
         else:
@@ -388,6 +396,11 @@ def recognise(value: str) -> tuple[str, str] | None:
     if host in ("pmc.ncbi.nlm.nih.gov", "ncbi.nlm.nih.gov", "europepmc.org"):
         match = re.search(r"(PMC\d+)", path)
         return ("epmc", match.group(1)) if match else None
+    if host == "github.com":
+        key = github.recognise(path)
+        return ("github", key) if key else None
+    if host in ("huggingface.co", "hf.co"):
+        return huggingface.recognise(path)
     if host == "news.ycombinator.com":
         identifier = parse_qs(parts.query).get("id", [""])[0]
         return ("hn", identifier) if identifier.isdecimal() else None
@@ -421,6 +434,8 @@ def open_location(value: str, dest_for: Callable[[int], Path], progress: Progres
             return Book(int(key), f"Gutenberg book {key}", "", "", "", "", "")
         if source in WIKIS:
             return make_book(source, key, key.partition(":")[2], language=key.partition(":")[0])
+        if source in ("github", "hf"):
+            return make_book(source, key, key.partition(":")[2])
         with net.client() as http:
             if source == "doi":
                 found = papers.lookup_doi(http, key, tick)

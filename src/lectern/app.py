@@ -13,7 +13,7 @@ from typing import Callable
 
 from rich.text import Text
 from textual import events, on, work
-from textual.app import App, ComposeResult, SuspendNotSupported
+from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
@@ -37,7 +37,7 @@ from textual.widgets.option_list import Option
 from textual.worker import get_current_worker
 
 from lectern import (
-    activity, backdrop, documents, editor, feeds, graphics, gutenberg, leader, library, net, notes, pageimages, paths, preview, sources, text,
+    activity, backdrop, code, documents, editor, feeds, github, graphics, gutenberg, leader, library, net, notes, pageimages, paths, preview, sources, text,
     theme,
 )
 from lectern import query as queries
@@ -47,6 +47,7 @@ from lectern.catalog import Book, Catalog, connect
 from lectern.notespanel import NotesPanel
 from lectern.picker import Item, PickerScreen, fuzzy
 from lectern.shelf import Shelf
+from lectern.terminal import TerminalPane
 
 CATALOG_MAX_AGE = timedelta(days=7)
 
@@ -91,6 +92,7 @@ class BookList(OptionList):
         self.books: list[Book] = []
 
     def set_books(self, books: list[Book], extra: dict[int, str] | None = None, show_source: bool = False) -> None:
+        books = list({book.id: book for book in books}.values())  # an id may occur only once
         self.books = books
         self.clear_options()
         options = []
@@ -98,7 +100,7 @@ class BookList(OptionList):
             prompt = Text(book.short_title)
             if book.authors:
                 prompt.append(f" — {book.authors}", style="dim")
-            if book.source in (*sources.WIKIS, "hn") and book.subjects:
+            if book.source in (*sources.WIKIS, "hn", "github", "hf") and book.subjects:
                 prompt.append(f" — {book.subjects}", style="dim")
             if show_source and book.source != sources.GUTENBERG:
                 prompt.append(f"  {sources.NAMES.get(book.source, book.source)}", style="cyan")
@@ -576,6 +578,7 @@ class MainScreen(BookActions):
         Binding("ctrl+o", "open_location", "Open URL/DOI", priority=True),
         Binding("o", "open_location", "Open URL/DOI", show=False),
         Binding("f", "feeds", "Feeds"),
+        Binding("backspace", "ascend", "Up", show=False),
         Binding("comma", "app.settings", "Settings"),
         Binding("l", "language", "Wiki language"),
         Binding("b", "browse", "Browse"),
@@ -599,6 +602,7 @@ class MainScreen(BookActions):
         self.source = sources.GUTENBERG
         self._timer: Timer | None = None
         self._feeds: list[feeds.Feed] = []
+        self._trail: list[str] = []  # searches above the present one
         self._request = 0  # number of the latest search; older answers are dropped
 
     def compose(self) -> ComposeResult:
@@ -731,6 +735,7 @@ class MainScreen(BookActions):
     def _on_source(self, event: Tabs.TabActivated) -> None:
         if event.tab.id and event.tab.id != self.source:
             self.source = event.tab.id
+            self._trail.clear()
             self.query_one(BookList).set_books([])
             self._stop_timer()
             self._request += 1
@@ -785,6 +790,22 @@ class MainScreen(BookActions):
                     self.refresh_results()
 
         app.push_screen(LanguageScreen(app.wiki_language), done)
+
+    def descend(self, search: str) -> None:
+        """List what is inside an entry; backspace leads back."""
+        box = self.query_one("#query", Input)
+        self._trail.append(box.value)
+        with self.prevent(Input.Changed):
+            box.value = search
+        self.refresh_results()
+
+    def action_ascend(self) -> None:
+        if not self._trail:
+            return
+        box = self.query_one("#query", Input)
+        with self.prevent(Input.Changed):
+            box.value = self._trail.pop()
+        self.refresh_results()
 
     def leave_search_box(self) -> bool:
         if not self.query_one(Input).has_focus:
@@ -1003,6 +1024,11 @@ class ReaderScreen(Screen):
         self.view = BookView(id="view")
         self.highlights: list[Annotation] = []
         self.formulas: dict[int, str] = {}
+        self._leaving = False
+        self._watcher: Timer | None = None
+        self.language = ""  # of program text
+        self._note_stamp: float | None = None  # when the file in the side editor last changed
+        self._note_path: Path | None = None
         self.page_images: list[pageimages.PageImage] = []
         self._image_index: int | None = None
         self._image_pinned = False
@@ -1018,6 +1044,7 @@ class ReaderScreen(Screen):
                 yield Static("", id="loading-detail", markup=False)
                 yield self.view
             yield NotesPanel(id="panel")
+            yield TerminalPane(id="terminal")
         yield Input(placeholder="Search in book… (enter: find, esc: close)", id="search")
         yield ActivityBar()
         yield Footer()
@@ -1060,6 +1087,7 @@ class ReaderScreen(Screen):
         except Exception as exc:
             app.call_from_thread(self._fail, f"Could not load “{self.book.short_title}”: {net.describe(exc)}")
             return
+        self.language = code.language(raw) or ""
         paras, formulas = text.paragraphs_with_formulas(text.strip_boilerplate(raw))
         app.call_from_thread(self._show, paras, formulas)
 
@@ -1105,7 +1133,10 @@ class ReaderScreen(Screen):
         app.history.opened(self.book)
         self.formulas = formulas or {}
         view.pictures = {}
+        language = self.language
         view.set_paragraphs(paras, top)
+        if language:
+            view.styler = code.Styler(language, paras, code.palette(app.get_css_variables()))
         if view.needle:
             view.matches = text.find(paras, view.needle)
             view.match_index = -1
@@ -1413,7 +1444,10 @@ class ReaderScreen(Screen):
         self.view.scroll_relative(y=direction * max(1, self.view.size.height // 2), animate=False)
 
     def action_focus_panel(self) -> None:
-        self.panel.show()
+        if self.terminal.running:
+            self.terminal.focus()
+        else:
+            self.panel.show()
 
     def action_focus_text(self) -> None:
         self.view.focus()
@@ -1440,7 +1474,9 @@ class ReaderScreen(Screen):
             self.panel.edit(self._annotate(top, top, ""))
 
     def action_notes(self) -> None:
-        if not self.panel.shown:
+        if self.terminal.running:
+            self.terminal.focus()
+        elif not self.panel.shown:
             self.panel.show()
         elif self.panel.has_focus_within:
             self.panel.hide()
@@ -1484,19 +1520,73 @@ class ReaderScreen(Screen):
     def action_edit_notes(self) -> None:
         if not self.loaded:
             return
+        if self.terminal.running:
+            self.terminal.focus()
+            return
         path = self._note_file()
         if path:
-            self.app.edit_file(path)  # type: ignore[attr-defined]
-            self._pull_notes()
+            self._edit(path)
 
     def action_edit_text(self) -> None:
         if not self.loaded:
+            return
+        if self.terminal.running:
+            self.notify("The editor is already open")
             return
         path = paths.book_path(self.book.id)
         top = self.view.top_paragraph
         raw = gutenberg.read_book(path)
         line = editor.line_of_paragraph(raw, self.view.paras[top], top / len(self.view.paras)) if self.view.paras else 1
-        self.app.edit_file(path, line, readonly=True)  # type: ignore[attr-defined]
+        self._edit(path, line, readonly=True)
+
+    # -- the editor beside the text ----------------------------------------
+
+    @property
+    def terminal(self) -> TerminalPane:
+        return self.query_one(TerminalPane)
+
+    def _edit(self, path: Path, line: int | None = None, readonly: bool = False) -> None:
+        app = self.app
+        assert isinstance(app, LecternApp)
+        if not app.edit_outside(path):
+            self.panel.hide()
+            try:
+                self.terminal.run(editor.command(path, line, readonly))
+            except (OSError, ValueError) as exc:
+                self.notify(f"Could not open the editor: {exc}", severity="error", timeout=8)
+                return
+            self.terminal.focus()
+            self.notify("alt+h goes back to the text, e to the editor", timeout=3)
+        if not readonly:
+            self._note_path, self._note_stamp = path, self._stamp(path)
+            if self._watcher is None:
+                self._watcher = self.set_interval(1.0, self._watch_notes)
+
+    @staticmethod
+    def _stamp(path: Path) -> float | None:
+        try:
+            return path.stat().st_mtime
+        except OSError:
+            return None
+
+    def _watch_notes(self) -> None:
+        """Take over notes as soon as the editor saves them."""
+        if self._note_path is None or self.panel.editing:
+            return
+        stamp = self._stamp(self._note_path)
+        if stamp is not None and stamp != self._note_stamp:
+            self._note_stamp = stamp
+            self._pull_notes()
+
+    @on(TerminalPane.Exited)
+    def _on_editor_exited(self) -> None:
+        self._note_path = None
+        self.view.focus()
+        self._pull_notes()
+
+    @on(TerminalPane.FocusTextRequested)
+    def _on_focus_text(self) -> None:
+        self.view.focus()
 
     def action_obsidian(self) -> None:
         app = self.app
@@ -1536,6 +1626,10 @@ class ReaderScreen(Screen):
         if search.has_focus:
             self._hide_search()
         else:
+            if self.terminal.running and not self._leaving:
+                self._leaving = True
+                self.notify("The editor is still open; press again to close it without saving", severity="warning")
+                return
             unsaved = self.panel.unsaved()
             if unsaved:
                 self._save_note(*unsaved)
@@ -1697,6 +1791,14 @@ class LecternApp(App[None]):
     # -- book actions ------------------------------------------------------
 
     def open_book(self, book: Book, paragraph: int | None = None) -> None:
+        listing = github.listing(book.key) if book.source == "github" else None
+        if book.source == "github" and book.key.startswith("repo:") and isinstance(self.screen, MainScreen):
+            # the list shows what is inside; its README entry is the text
+            if book.title != "README":
+                listing = book.key.removeprefix("repo:")
+        if listing and isinstance(self.screen, MainScreen):
+            self.screen.descend(listing)
+            return
         self.push_screen(ReaderScreen(book, paragraph))
 
     @work(thread=True, exclusive=True, group="open")
@@ -1930,6 +2032,9 @@ class LecternApp(App[None]):
         if isinstance(event, events.Key):
             if event.key == "down" and isinstance(self.screen, MainScreen) and self.screen.leave_search_box():
                 return  # at once, so that the next key goes to the list
+            if isinstance(self.focused, TerminalPane) and self._leader is None:
+                self.focused.press(event.key, event.character)
+                return  # every key is the program's
             if self._leader_key(event.key):
                 return
         await super().on_event(event)
@@ -2074,30 +2179,23 @@ class LecternApp(App[None]):
     def action_settings(self) -> None:
         self.push_screen(SettingsScreen())
 
-    def edit_file(self, path: Path, line: int | None = None, readonly: bool = False) -> None:
-        """Open a file in the editor and wait, or in the Neovim around us."""
+    def edit_outside(self, path: Path) -> bool:
+        """Open a file in the Neovim around us or an editor with a window.
+
+        False if the editor needs a terminal of its own.
+        """
         parent = editor.parent_command(path)
         try:
             if parent:
                 subprocess.run(parent, check=True, capture_output=True, timeout=10)
-                return
-            if self._backdrop_file:
-                self._write(backdrop.remove())
-            try:
-                with self.suspend():
-                    editor.run(editor.command(path, line, readonly))
-            finally:
-                if self._backdrop_file:
-                    self.update_backdrop()
-                # the terminal may have dropped the pictures meanwhile
-                self._sent.clear()
-                for screen in self.screen_stack:
-                    if isinstance(screen, ReaderScreen):
-                        screen.view.resend_pictures()
-        except SuspendNotSupported:
-            self.notify(f"The editor cannot be opened from here; the file is {path}", severity="warning", timeout=8)
+                return True
+            if editor.has_own_window(path):
+                subprocess.Popen(editor.command(path), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return True
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             self.notify(f"Could not open the editor: {exc}", severity="error", timeout=8)
+            return True
+        return False
 
     def keep(self, book: Book) -> None:
         """Shelve a book that has notes, without further ado."""

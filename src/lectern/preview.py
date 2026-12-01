@@ -11,7 +11,7 @@ import re
 import httpx
 from rich.text import Text
 
-from lectern import activity, documents, gutenberg, htmltext, net, news, paths, remote, sources, text
+from lectern import activity, code, documents, github, gutenberg, htmltext, huggingface, net, news, paths, remote, sources, text
 from lectern.catalog import Book
 
 PARAGRAPHS = 40
@@ -42,6 +42,8 @@ def prose_start(paras: list[str]) -> int:
 
 def excerpt(raw: str) -> str:
     """The opening of a text, for reading rather than for the record."""
+    if code.language(raw) is not None:
+        return excerpt_plain(raw)[:MAX_CHARS]
     paras = text.paragraphs(text.strip_boilerplate(raw))
     paras = [para for para in paras if not re.match(r"\s*\[(?:illustration|_?copyright)", para, re.I)]
     chosen = paras[prose_start(paras) :][:PARAGRAPHS]
@@ -123,9 +125,23 @@ def _fetch(http: httpx.Client, book: Book) -> str:
         return found.summary if found else ""
     if book.source == "hn":
         return _story(http, book.key)
+    if book.source == "github":
+        return _github(book.key)
+    if book.source == "hf":
+        return excerpt_plain(huggingface.fetch_text(http, book.key, brief=True))
     if book.source == sources.WEB:
         return _page(http, book.key)
     return ""
+
+
+def excerpt_plain(content: str) -> str:
+    return "\n\n".join(text.paragraphs(content)[: 3 * PARAGRAPHS])
+
+
+def _github(key: str) -> str:
+    if github.listing(key):
+        return "Press enter to look inside."
+    return excerpt_plain(github.fetch_text(key, brief=True))
 
 
 def _wiki_intro(http: httpx.Client, book: Book) -> str:

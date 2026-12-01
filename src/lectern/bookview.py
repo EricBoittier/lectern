@@ -17,6 +17,7 @@ from textual.strip import Strip
 
 from lectern import text
 from lectern.annotations import COLOURS, Annotation, Position, span_text
+from lectern.code import Styler
 from lectern.graphics import PLACEHOLDER, Picture
 from lectern.query import smartcase
 
@@ -83,6 +84,7 @@ class BookView(ScrollView):
         self.backdrop: list[list[str]] | None = None  # colours of the screen's cells
         self.pictures: dict[int, Picture] = {}  # displayed formulas, by paragraph
         self._picture_rows: dict[int, tuple[Picture, int]] = {}  # line -> row of a picture
+        self.styler: Styler | None = None  # colours for program text
         self._highlights: dict[int, list[tuple[int, int, Style]]] = {}
         self._mouse_from: Position | None = None
         self._dragged = False
@@ -93,6 +95,7 @@ class BookView(ScrollView):
 
     def set_paragraphs(self, paras: list[str], top_paragraph: int = 0) -> None:
         self.paras = paras
+        self.styler = None
         self.cursor = self.anchor = self._mouse_from = self.flash = None
         self._targets = {}
         self._pending_top = top_paragraph
@@ -579,6 +582,9 @@ class BookView(ScrollView):
         indent = len(line) - len(line.lstrip())
         shift = indent - self.starts[index]  # paragraph offset -> index in the line
         layers: list[tuple[int, int, Style]] = [
+            (start + shift, end + shift, style) for start, end, style in (self.styler.spans(para) if self.styler else ())
+        ]
+        layers += [
             (start + shift, end + shift, style) for start, end, style in self._highlights.get(para, ())
         ]
         if self.needle and para in self.matches:

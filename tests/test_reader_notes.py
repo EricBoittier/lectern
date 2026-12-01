@@ -135,7 +135,7 @@ async def test_next_highlight(app):
 
 async def test_editor_gets_the_note_file(app, monkeypatch):
     opened = []
-    monkeypatch.setattr(LecternApp, "edit_file", lambda self, path, line=None, readonly=False: opened.append((path, line, readonly)))
+    monkeypatch.setattr(ReaderScreen, "_edit", lambda self, path, line=None, readonly=False: opened.append((path, line, readonly)))
     async with app.run_test(size=(110, 30)) as pilot:
         await open_reader(app, pilot)
         await pilot.press("e", "E")
