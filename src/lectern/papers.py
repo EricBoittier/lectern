@@ -10,13 +10,13 @@ from urllib.parse import quote, urlsplit
 import httpx
 from lxml import html as lxml_html
 
-from gutenberg_tui import documents, htmltext, net, remote
-from gutenberg_tui import query as queries
-from gutenberg_tui.catalog import Book
-from gutenberg_tui.documents import local
-from gutenberg_tui.net import BookNotAvailable, Progress
-from gutenberg_tui.query import Query
-from gutenberg_tui.remote import MAX_SEARCH_WAIT, SEARCH_LIMIT, Tick, make_book, no_tick
+from lectern import documents, htmltext, net, remote
+from lectern import query as queries
+from lectern.catalog import Book
+from lectern.documents import local
+from lectern.net import BookNotAvailable, Progress
+from lectern.query import Query
+from lectern.remote import MAX_SEARCH_WAIT, SEARCH_LIMIT, Tick, make_book, no_tick
 
 ARXIV_API = "https://export.arxiv.org/api/query"
 EPMC_API = "https://www.ebi.ac.uk/europepmc/webservices/rest"

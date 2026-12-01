@@ -13,8 +13,8 @@ from pathlib import Path
 from urllib.parse import quote
 from typing import Iterator
 
-from gutenberg_tui import query as queries
-from gutenberg_tui.query import Query, Term
+from lectern import query as queries
+from lectern.query import Query, Term
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -70,7 +70,6 @@ CREATE TABLE IF NOT EXISTS remote_books (
 
 
 _URLS = {
-    "standard": "https://standardebooks.org/ebooks/",
     "arxiv": "https://arxiv.org/abs/",
     "epmc": "https://europepmc.org/article/PMC/",
     "hn": "https://news.ycombinator.com/item?id=",

@@ -7,9 +7,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Callable, Iterator
 
-from gutenberg_tui import gutenberg, paths, query, text
-from gutenberg_tui.annotations import Annotation, Annotations
-from gutenberg_tui.catalog import Book, Catalog
+from lectern import gutenberg, paths, query, text
+from lectern.annotations import Annotation, Annotations
+from lectern.catalog import Book, Catalog
 
 MAX_HITS = 500
 

@@ -1,5 +1,5 @@
-from gutenberg_tui.htmltext import convert, subpages
-from gutenberg_tui.text import paragraphs
+from lectern.htmltext import convert, subpages
+from lectern.text import paragraphs
 
 
 def blocks(html):

@@ -34,14 +34,14 @@ from textual.widgets import (
 from textual.widgets.option_list import Option
 from textual.worker import get_current_worker
 
-from gutenberg_tui import documents, editor, feeds, gutenberg, leader, library, net, notes, paths, preview, sources, text, theme
-from gutenberg_tui import query as queries
-from gutenberg_tui.annotations import COLOURS, Annotation, Annotations, reanchor, span_text
-from gutenberg_tui.bookview import BookView
-from gutenberg_tui.catalog import Book, Catalog, connect
-from gutenberg_tui.notespanel import NotesPanel
-from gutenberg_tui.picker import Item, PickerScreen, fuzzy
-from gutenberg_tui.shelf import Shelf
+from lectern import documents, editor, feeds, gutenberg, leader, library, net, notes, paths, preview, sources, text, theme
+from lectern import query as queries
+from lectern.annotations import COLOURS, Annotation, Annotations, reanchor, span_text
+from lectern.bookview import BookView
+from lectern.catalog import Book, Catalog, connect
+from lectern.notespanel import NotesPanel
+from lectern.picker import Item, PickerScreen, fuzzy
+from lectern.shelf import Shelf
 
 CATALOG_MAX_AGE = timedelta(days=7)
 
@@ -120,7 +120,7 @@ class PreviewPane(VerticalScroll):
     def adapt(self) -> None:
         """Show or hide, by the user's choice or else the terminal's width."""
         app = self.app
-        assert isinstance(app, GutenbergApp)
+        assert isinstance(app, LecternApp)
         choice = app.catalog.get_meta("preview", "")
         visible = choice == "on" or (choice == "" and app.size.width >= 120)
         self.set_class(visible, "visible")
@@ -235,7 +235,7 @@ class CatalogScreen(ModalScreen[bool]):
     @work(thread=True, exclusive=True)
     def download(self) -> None:
         app = self.app
-        assert isinstance(app, GutenbergApp)
+        assert isinstance(app, LecternApp)
 
         def progress(done: int, total: int | None) -> None:
             if total:
@@ -393,7 +393,7 @@ class SettingsScreen(ModalScreen[bool]):
 
     def compose(self) -> ComposeResult:
         app = self.app
-        assert isinstance(app, GutenbergApp)
+        assert isinstance(app, LecternApp)
         self.vaults = notes.detect_vaults()
         vault = app.notes.vault
         with Vertical():
@@ -416,7 +416,7 @@ class SettingsScreen(ModalScreen[bool]):
     def _on_submitted(self, event: Input.Submitted) -> None:
         event.stop()
         app = self.app
-        assert isinstance(app, GutenbergApp)
+        assert isinstance(app, LecternApp)
         vault = self.query_one("#vault", Input).value.strip()
         try:
             app.notes.configure(Path(vault) if vault else None, self.query_one("#folder", Input).value)
@@ -480,7 +480,7 @@ class FeedsScreen(Screen):
 
     def reload(self) -> None:
         app = self.app
-        assert isinstance(app, GutenbergApp)
+        assert isinstance(app, LecternApp)
         self.feeds = app.feeds.list()
         options = self.query_one(OptionList)
         options.clear_options()
@@ -508,7 +508,7 @@ class FeedsScreen(Screen):
 
     def _subscribed(self, feed: feeds.Feed | None, error: str) -> None:
         app = self.app
-        assert isinstance(app, GutenbergApp)
+        assert isinstance(app, LecternApp)
         if feed:
             app.feeds.add(feed)
             app.notify(f"Subscribed to “{feed.title}”")
@@ -519,7 +519,7 @@ class FeedsScreen(Screen):
 
     def action_delete(self) -> None:
         app = self.app
-        assert isinstance(app, GutenbergApp)
+        assert isinstance(app, LecternApp)
         index = self.query_one(OptionList).highlighted
         if index is not None and self.feeds:
             app.feeds.remove(self.feeds[index].url)
@@ -527,7 +527,7 @@ class FeedsScreen(Screen):
 
 
 class MainScreen(BookActions):
-    TITLE = "Gutenberg"
+    TITLE = "Lectern"
 
     BINDINGS = [
         Binding("slash", "search", "Search"),
@@ -583,7 +583,7 @@ class MainScreen(BookActions):
 
     def refresh_results(self) -> None:
         app = self.app
-        assert isinstance(app, GutenbergApp)
+        assert isinstance(app, LecternApp)
         self._stop_timer()
         self._request += 1
         typed = self.query_one(Input).value
@@ -707,7 +707,7 @@ class MainScreen(BookActions):
 
     def on_screen_resume(self) -> None:
         app = self.app
-        assert isinstance(app, GutenbergApp)
+        assert isinstance(app, LecternApp)
         current = app.feeds.list()
         if current != self._feeds and self.source == sources.FEEDS:
             self.refresh_results()
@@ -715,7 +715,7 @@ class MainScreen(BookActions):
 
     def action_language(self) -> None:
         app = self.app
-        assert isinstance(app, GutenbergApp)
+        assert isinstance(app, LecternApp)
 
         def done(code: str | None) -> None:
             if code and code != app.wiki_language:
@@ -786,7 +786,7 @@ class BrowseScreen(BookActions):
 
     def on_mount(self) -> None:
         app = self.app
-        assert isinstance(app, GutenbergApp)
+        assert isinstance(app, LecternApp)
         shelves = self.query_one("#categories-shelves", OptionList)
         shelves.add_options(
             [Option(Text.assemble(name, (f"  {count:,}", "dim")), id=f"s:{name}") for name, count in app.catalog.bookshelves()]
@@ -803,7 +803,7 @@ class BrowseScreen(BookActions):
     @on(OptionList.OptionHighlighted, "#categories-shelves, #categories-langs")
     def _on_category(self, event: OptionList.OptionHighlighted) -> None:
         app = self.app
-        assert isinstance(app, GutenbergApp)
+        assert isinstance(app, LecternApp)
         option_id = event.option.id or ""
         kind, _, name = option_id.partition(":")
         books = app.catalog.by_bookshelf(name) if kind == "s" else app.catalog.by_language(name)
@@ -859,7 +859,7 @@ class ShelfScreen(BookActions):
 
     def reload(self) -> None:
         app = self.app
-        assert isinstance(app, GutenbergApp)
+        assert isinstance(app, LecternApp)
         entries = app.shelf.list()
         extra = {}
         for entry in entries:
@@ -878,7 +878,7 @@ class ShelfScreen(BookActions):
 
     def action_delete(self) -> None:
         app = self.app
-        assert isinstance(app, GutenbergApp)
+        assert isinstance(app, LecternApp)
         book = self.current_book()
         if not book:
             return
@@ -957,7 +957,7 @@ class ReaderScreen(Screen):
     @work(thread=True, exclusive=True)
     def load(self, force: bool = False) -> None:
         app = self.app
-        assert isinstance(app, GutenbergApp)
+        assert isinstance(app, LecternApp)
         path = paths.book_path(self.book.id)
         last = [-1]
 
@@ -1001,7 +1001,7 @@ class ReaderScreen(Screen):
         if not self.is_attached:
             return
         app = self.app
-        assert isinstance(app, GutenbergApp)
+        assert isinstance(app, LecternApp)
         view = self.query_one(BookView)
         self.query_one(LoadingIndicator).display = False
         view.display = True
@@ -1046,7 +1046,7 @@ class ReaderScreen(Screen):
 
     def _save_position(self) -> None:
         app = self.app
-        assert isinstance(app, GutenbergApp)
+        assert isinstance(app, LecternApp)
         if self.loaded and self.view.lines:
             app.shelf.set_position(self.book.id, self.view.top_paragraph)
             app.history.set_position(self.book.id, self.view.top_paragraph)
@@ -1066,7 +1066,7 @@ class ReaderScreen(Screen):
     def _refresh_notes(self, select: int | None = None) -> None:
         """Show the annotations, finding their place again if the text changed."""
         app = self.app
-        assert isinstance(app, GutenbergApp)
+        assert isinstance(app, LecternApp)
         shown: list[Annotation] = []
         lost: set[int] = set()
         items = app.annotations.list(self.book.id)
@@ -1085,7 +1085,7 @@ class ReaderScreen(Screen):
     def _pull_notes(self) -> None:
         """Take over what was edited in the note file."""
         app = self.app
-        assert isinstance(app, GutenbergApp)
+        assert isinstance(app, LecternApp)
         try:
             app.notes.pull(self.book)
         except (OSError, UnicodeDecodeError) as exc:
@@ -1095,7 +1095,7 @@ class ReaderScreen(Screen):
     def _change_notes(self, change: Callable[[Annotations], int | None]) -> int | None:
         """Change the annotations and the note file with them."""
         app = self.app
-        assert isinstance(app, GutenbergApp)
+        assert isinstance(app, LecternApp)
         result = None
         try:
             app.notes.pull(self.book)
@@ -1113,7 +1113,7 @@ class ReaderScreen(Screen):
 
     def _annotate(self, start, end, quote: str, colour: str = COLOURS[0]) -> Annotation:
         app = self.app
-        assert isinstance(app, GutenbergApp)
+        assert isinstance(app, LecternApp)
         app.keep(self.book)
         new = self._change_notes(lambda store: store.add(self.book.id, start, end, quote, colour))
         return next(item for item in app.annotations.list(self.book.id) if item.id == new)
@@ -1258,7 +1258,7 @@ class ReaderScreen(Screen):
 
     def _note_file(self) -> Path | None:
         app = self.app
-        assert isinstance(app, GutenbergApp)
+        assert isinstance(app, LecternApp)
         try:
             app.notes.pull(self.book)
             path = app.notes.push(self.book, create=True)
@@ -1287,7 +1287,7 @@ class ReaderScreen(Screen):
 
     def action_obsidian(self) -> None:
         app = self.app
-        assert isinstance(app, GutenbergApp)
+        assert isinstance(app, LecternApp)
         if not self.loaded:
             return
         if app.notes.vault is None:
@@ -1390,8 +1390,8 @@ class ReaderScreen(Screen):
 # --------------------------------------------------------------------------
 
 
-class GutenbergApp(App[None]):
-    TITLE = "Gutenberg"
+class LecternApp(App[None]):
+    TITLE = "Lectern"
     CSS = "Screen { layers: base leader; }"
     BINDINGS = [
         Binding("ctrl+q", "quit", "Quit", show=False, priority=True),

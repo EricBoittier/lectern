@@ -1,6 +1,6 @@
 import pytest
 
-from gutenberg_tui.catalog import Catalog, connect
+from lectern.catalog import Catalog, connect
 
 CSV = '''Text#,Type,Issued,Title,Language,Authors,Subjects,LoCC,Bookshelves
 1342,Text,1998-06-01,Pride and Prejudice,en,"Austen, Jane, 1775-1817",Courtship -- Fiction; Sisters -- Fiction,PR,"Best Books Ever Listings; Category: Novels"

@@ -1,4 +1,4 @@
-from gutenberg_tui.shelf import Shelf
+from lectern.shelf import Shelf
 
 
 def test_add_list_remove(catalog):

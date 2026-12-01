@@ -1,4 +1,4 @@
-from gutenberg_tui.text import find, paragraphs, strip_boilerplate, wrap
+from lectern.text import find, paragraphs, strip_boilerplate, wrap
 
 RAW = """The Project Gutenberg eBook of Foo
 Title: Foo

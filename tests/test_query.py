@@ -3,8 +3,8 @@ from datetime import date
 import httpx
 import pytest
 
-from gutenberg_tui import news, papers, sources
-from gutenberg_tui.query import QueryError, alive, fuzzy_score, parse, parse_dates, unsupported
+from lectern import news, papers, sources
+from lectern.query import QueryError, alive, fuzzy_score, parse, parse_dates, unsupported
 
 TODAY = date(2026, 12, 1)
 

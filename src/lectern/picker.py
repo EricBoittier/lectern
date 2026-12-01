@@ -16,8 +16,8 @@ from textual.widgets import Input, Label, OptionList, Static
 from textual.widgets.option_list import Option
 from textual.worker import get_current_worker
 
-from gutenberg_tui import net
-from gutenberg_tui.query import fuzzy_score
+from lectern import net
+from lectern.query import fuzzy_score
 
 MAX_SHOWN = 300
 

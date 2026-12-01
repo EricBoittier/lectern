@@ -8,8 +8,8 @@ from typing import Callable
 
 import httpx
 
-from gutenberg_tui import net, text
-from gutenberg_tui.catalog import Book
+from lectern import net, text
+from lectern.catalog import Book
 
 SEARCH_LIMIT = 50
 MAX_WAIT = 90.0  # longest Retry-After to sit out during a download

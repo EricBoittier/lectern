@@ -13,12 +13,12 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import httpx
 
-from gutenberg_tui import documents, feeds, gutenberg, htmltext, net, news, papers, remote, standardebooks
-from gutenberg_tui import query as queries
-from gutenberg_tui.catalog import Book
-from gutenberg_tui.net import BookNotAvailable, Progress
-from gutenberg_tui.query import Query
-from gutenberg_tui.remote import MAX_SEARCH_WAIT, SEARCH_LIMIT, Tick, make_book, no_tick
+from lectern import documents, feeds, gutenberg, htmltext, net, news, papers, remote
+from lectern import query as queries
+from lectern.catalog import Book
+from lectern.net import BookNotAvailable, Progress
+from lectern.query import Query
+from lectern.remote import MAX_SEARCH_WAIT, SEARCH_LIMIT, Tick, make_book, no_tick
 
 MAX_SUBPAGES = 200
 MAX_ARCHIVE_BYTES = 25_000_000
@@ -31,7 +31,7 @@ FEEDS = "feeds"
 WEB = "web"
 # The sources that can be searched, in the order of the tabs.
 SEARCHABLE = {
-    GUTENBERG: "Gutenberg", **WIKIS, ARCHIVE: "Internet Archive", "standard": "Standard Ebooks",
+    GUTENBERG: "Gutenberg", **WIKIS, ARCHIVE: "Internet Archive",
     "arxiv": "arXiv", "epmc": "Europe PMC", "openalex": "OpenAlex", "hn": "Hacker News", FEEDS: "Feeds",
 }
 NAMES = {**SEARCHABLE, WEB: "Web"}
@@ -88,7 +88,7 @@ def search(
         if source == ARCHIVE:
             return _search_archive(http, query, tick)
         searches = {
-            "standard": standardebooks.search, "arxiv": papers.search_arxiv, "epmc": papers.search_epmc,
+            "arxiv": papers.search_arxiv, "epmc": papers.search_epmc,
             "openalex": papers.search_openalex, "hn": news.search,
         }
         if source in searches:
@@ -200,8 +200,6 @@ def fetch(book: Book, dest: Path, progress: Progress | None = None) -> Path:
             content = _wiki_text(http, book, progress)
         elif book.source == ARCHIVE:
             content = _archive_text(http, book.key, progress)
-        elif book.source == "standard":
-            content = standardebooks.fetch_text(http, book.key, progress)
         elif book.source == "arxiv":
             content = f"{book.title}\n\n{papers.arxiv_text(http, book.key, progress, tick)}"
         elif book.source == "epmc":
@@ -372,9 +370,6 @@ def recognise(value: str) -> tuple[str, str] | None:
     if host == "archive.org":
         match = re.match(r"/details/([^/]+)", path)
         return (ARCHIVE, match.group(1)) if match else None
-    if host == "standardebooks.org":
-        match = re.match(rf"/ebooks/({standardebooks.KEY.pattern})/?$", path)
-        return ("standard", match.group(1)) if match else None
     if host == "gutenberg.org":
         match = re.match(r"/ebooks/(\d+)", path)
         return (GUTENBERG, match.group(1)) if match else None
@@ -402,9 +397,6 @@ def open_location(value: str, dest_for: Callable[[int], Path], progress: Progres
             return Book(int(key), f"Gutenberg book {key}", "", "", "", "", "")
         if source in WIKIS:
             return make_book(source, key, key.partition(":")[2], language=key.partition(":")[0])
-        if source == "standard":
-            parts = key.split("/")
-            return make_book(source, key, parts[1].replace("-", " ").title(), authors=parts[0].replace("-", " ").title())
         with net.client() as http:
             if source == "openalex":
                 return papers.lookup_doi(http, key, tick)

@@ -1,24 +1,24 @@
 import pytest
 from textual.widgets import Input
 
-from gutenberg_tui import gutenberg, library, paths, preview, sources, text, theme
-from gutenberg_tui.app import BookList, GutenbergApp, MainScreen, PreviewPane, ReaderScreen
-from gutenberg_tui.bookview import BookView
-from gutenberg_tui.library import History
-from gutenberg_tui.picker import PickerScreen
+from lectern import gutenberg, library, paths, preview, sources, text, theme
+from lectern.app import BookList, LecternApp, MainScreen, PreviewPane, ReaderScreen
+from lectern.bookview import BookView
+from lectern.library import History
+from lectern.picker import PickerScreen
 
 TEXT = "CHAPTER I\n\nThe monster spoke in the dark.\n\nCHAPTER II\n\n" + "\n\n".join(f"Filler {i} text." for i in range(60)) + "\n\nThe Monster returned at last."
 
 
 @pytest.fixture
 def data(tmp_path, monkeypatch):
-    monkeypatch.setenv("GUTENBERG_TUI_DATA", str(tmp_path))
+    monkeypatch.setenv("LECTERN_DATA", str(tmp_path))
     paths.book_path(84).write_text(TEXT, encoding="utf-8")
 
 
 @pytest.fixture
 def app(catalog, data, tmp_path):
-    return GutenbergApp(db_path=tmp_path / "catalog.db")
+    return LecternApp(db_path=tmp_path / "catalog.db")
 
 
 def test_grep(catalog, data):

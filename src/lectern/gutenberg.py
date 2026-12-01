@@ -9,8 +9,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from gutenberg_tui import net
-from gutenberg_tui.net import BookNotAvailable, Progress, ServiceUnavailable
+from lectern import net
+from lectern.net import BookNotAvailable, Progress, ServiceUnavailable
 
 __all__ = ["BookNotAvailable", "fetch_book", "fetch_catalog", "read_book"]
 

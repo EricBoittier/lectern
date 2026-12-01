@@ -10,12 +10,12 @@ from email.utils import parsedate_to_datetime
 from typing import Callable
 from urllib.parse import urljoin, urlsplit
 
-from gutenberg_tui import documents, net
-from gutenberg_tui import query as queries
-from gutenberg_tui.catalog import Book
-from gutenberg_tui.documents import local
-from gutenberg_tui.query import Query
-from gutenberg_tui.remote import Tick, make_book, no_tick
+from lectern import documents, net
+from lectern import query as queries
+from lectern.catalog import Book
+from lectern.documents import local
+from lectern.query import Query
+from lectern.remote import Tick, make_book, no_tick
 
 MAX_ITEMS = 300
 MIN_FULL_CONTENT = 2000

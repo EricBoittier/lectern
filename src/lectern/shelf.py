@@ -6,7 +6,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from gutenberg_tui.catalog import Book, _row_to_book, _COLUMNS
+from lectern.catalog import Book, _row_to_book, _COLUMNS
 
 
 @dataclass(frozen=True)

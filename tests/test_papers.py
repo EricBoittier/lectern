@@ -1,7 +1,7 @@
 import httpx
 import pytest
 
-from gutenberg_tui import net, papers, remote
+from lectern import net, papers, remote
 
 JATS = b"""<?xml version="1.0"?><article><front><article-meta>
 <title-group><article-title>On <italic>E. coli</italic></article-title></title-group>

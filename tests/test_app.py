@@ -2,9 +2,9 @@ import threading
 
 import pytest
 
-from gutenberg_tui import feeds, net, paths, sources
-from gutenberg_tui.app import BookList, BookView, GutenbergApp, InfoScreen, MainScreen, ReaderScreen, ShelfScreen
-from gutenberg_tui.text import strip_boilerplate
+from lectern import feeds, net, paths, sources
+from lectern.app import BookList, BookView, LecternApp, InfoScreen, MainScreen, ReaderScreen, ShelfScreen
+from lectern.text import strip_boilerplate
 
 BOOK = """*** START OF THE PROJECT GUTENBERG EBOOK FRANKENSTEIN ***
 
@@ -24,9 +24,9 @@ The needle is in this haystack paragraph.
 
 @pytest.fixture
 def app(catalog, tmp_path, monkeypatch):
-    monkeypatch.setenv("GUTENBERG_TUI_DATA", str(tmp_path))
+    monkeypatch.setenv("LECTERN_DATA", str(tmp_path))
     paths.book_path(84).write_text(BOOK, encoding="utf-8")
-    return GutenbergApp(db_path=tmp_path / "catalog.db")
+    return LecternApp(db_path=tmp_path / "catalog.db")
 
 
 async def test_search_lists_results(app):

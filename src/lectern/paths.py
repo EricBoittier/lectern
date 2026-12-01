@@ -7,12 +7,16 @@ from pathlib import Path
 
 from platformdirs import user_data_dir
 
-APP_NAME = "gutenberg-tui"
+APP_NAME = "lectern"
+LEGACY_NAME = "gutenberg-tui"
 
 
 def data_dir() -> Path:
-    override = os.environ.get("GUTENBERG_TUI_DATA")
+    override = os.environ.get("LECTERN_DATA") or os.environ.get("GUTENBERG_TUI_DATA")
     path = Path(override) if override else Path(user_data_dir(APP_NAME))
+    legacy = Path(user_data_dir(LEGACY_NAME))
+    if not override and not path.exists() and legacy.exists():
+        path = legacy  # from before the app was renamed; left where it is
     path.mkdir(parents=True, exist_ok=True)
     return path
 

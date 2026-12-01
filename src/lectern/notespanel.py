@@ -11,8 +11,8 @@ from textual.message import Message
 from textual.widgets import OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
-from gutenberg_tui.annotations import Annotation
-from gutenberg_tui.bookview import HIGHLIGHT_STYLES
+from lectern.annotations import Annotation
+from lectern.bookview import HIGHLIGHT_STYLES
 
 
 class NoteEditor(TextArea):

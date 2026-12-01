@@ -3,8 +3,8 @@ import zipfile
 
 import pytest
 
-from gutenberg_tui import documents, text
-from gutenberg_tui.net import BookNotAvailable, Document
+from lectern import documents, text
+from lectern.net import BookNotAvailable, Document
 
 
 def doc(data, kind="", url="https://example.org/x", charset=""):

@@ -1,11 +1,11 @@
--- Read texts inside Neovim with gutenberg-tui.
---   :Gutenberg [url|doi|arxiv]   open the reader in a new tab
---   :GutenbergHere               open the link, DOI or arXiv number under the cursor
+-- Read texts inside Neovim with lectern.
+--   :Lectern [url|doi|arxiv]   open the reader in a new tab
+--   :LecternHere               open the link, DOI or arXiv number under the cursor
 -- Pressing e in the reader then opens the note file as a tab of this Neovim.
--- Set vim.g.gutenberg_command (a list) if gutenberg-tui is not on your PATH.
+-- Set vim.g.lectern_command (a list) if lectern is not on your PATH.
 
 local function open(location)
-  local command = vim.deepcopy(vim.g.gutenberg_command or { "gutenberg-tui" })
+  local command = vim.deepcopy(vim.g.lectern_command or { "lectern" })
   if location and location ~= "" then
     table.insert(command, location)
   end
@@ -28,11 +28,11 @@ local function open(location)
   vim.cmd("startinsert")
 end
 
-vim.api.nvim_create_user_command("Gutenberg", function(arguments)
+vim.api.nvim_create_user_command("Lectern", function(arguments)
   open(arguments.args)
 end, { nargs = "?" })
 
-vim.api.nvim_create_user_command("GutenbergHere", function()
+vim.api.nvim_create_user_command("LecternHere", function()
   local word = vim.fn.expand("<cWORD>")
   open(word:match("https?://[^%s%)%]>\"']+") or word:gsub("^[%[%(<\"']+", ""):gsub("[%]%)>\"',.;]+$", ""))
 end, {})

@@ -1,4 +1,4 @@
-from gutenberg_tui.catalog import Catalog
+from lectern.catalog import Catalog
 
 
 def test_import_skips_non_text_and_bad_rows(conn, csv_path):

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from rich.text import Text
 
-from gutenberg_tui import gutenberg, net, paths, remote, sources, text
-from gutenberg_tui.catalog import Book
+from lectern import gutenberg, net, paths, remote, sources, text
+from lectern.catalog import Book
 
 PARAGRAPHS = 60
 _intros: dict[int, str] = {}

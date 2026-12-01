@@ -1,8 +1,8 @@
 import httpx
 import pytest
 
-from gutenberg_tui import feeds, net, news, sources, standardebooks
-from gutenberg_tui.feeds import Feed, Feeds
+from lectern import feeds, net, news, sources
+from lectern.feeds import Feed, Feeds
 
 RSS = b"""<?xml version="1.0"?><rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel>
 <title>Blog &amp; Co</title>
@@ -93,16 +93,6 @@ def test_hacker_news_article_and_comments(serve, tmp_path):
         news.get_item(net.client(), "../x")
 
 
-def test_standard_ebooks_parsing():
-    results = b"""<ol><li typeof="schema:Book" about="/ebooks/bram-stoker/dracula"><p><a><span property="schema:name">Dracula</span></a></p>
-    <p class="author"><a><span property="schema:name">Bram Stoker</span></a></p></li></ol>"""
-    books = standardebooks.parse_results(results)
-    assert [(b.key, b.title, b.authors) for b in books] == [("bram-stoker/dracula", "Dracula", "Bram Stoker")]
-    page = b"""<html><head><title>t</title></head><body><section id="titlepage"><p>no</p></section><section id="imprint"><p>no</p></section>
-    <section id="chapter-1"><h2>I</h2><p>Text \xe2\x81\xa0here.</p></section><section id="colophon"><p>no</p></section></body></html>"""
-    assert standardebooks.page_text(page) == "I\n\nText here.\n"
-
-
 @pytest.mark.parametrize("value, expected", [
     ("1706.03762", ("arxiv", "1706.03762")),
     ("arXiv:hep-th/9711200", ("arxiv", "hep-th/9711200")),
@@ -112,7 +102,6 @@ def test_standard_ebooks_parsing():
     ("https://pmc.ncbi.nlm.nih.gov/articles/PMC42/", ("epmc", "PMC42")),
     ("https://news.ycombinator.com/item?id=8863", ("hn", "8863")),
     ("archive.org/details/foo", ("archive", "foo")),
-    ("https://standardebooks.org/ebooks/bram-stoker/dracula", ("standard", "bram-stoker/dracula")),
     ("https://www.gutenberg.org/ebooks/84", ("gutenberg", "84")),
     ("https://fr.wikipedia.org/wiki/Tortue_%28reptile%29", ("wikipedia", "fr:Tortue (reptile)")),
     ("https://example.org/10.1000/x", None),

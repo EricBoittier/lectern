@@ -1,9 +1,9 @@
 import httpx
 import pytest
 
-from gutenberg_tui import net, remote, sources
-from gutenberg_tui.catalog import Book, Catalog
-from gutenberg_tui.shelf import Shelf
+from lectern import net, remote, sources
+from lectern.catalog import Book, Catalog
+from lectern.shelf import Shelf
 
 
 @pytest.fixture

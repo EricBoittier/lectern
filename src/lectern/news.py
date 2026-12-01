@@ -8,12 +8,12 @@ from datetime import UTC, datetime, time
 
 import httpx
 
-from gutenberg_tui import documents, net, remote
-from gutenberg_tui import query as queries
-from gutenberg_tui.catalog import Book
-from gutenberg_tui.net import BookNotAvailable, Progress
-from gutenberg_tui.query import Query
-from gutenberg_tui.remote import MAX_SEARCH_WAIT, SEARCH_LIMIT, Tick, make_book, no_tick
+from lectern import documents, net, remote
+from lectern import query as queries
+from lectern.catalog import Book
+from lectern.net import BookNotAvailable, Progress
+from lectern.query import Query
+from lectern.remote import MAX_SEARCH_WAIT, SEARCH_LIMIT, Tick, make_book, no_tick
 
 API = "https://hn.algolia.com/api/v1"
 MAX_COMMENTS = 1500

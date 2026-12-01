@@ -2,16 +2,16 @@ import json
 
 import pytest
 
-from gutenberg_tui import editor, notes, sources, text
-from gutenberg_tui.annotations import Annotations, reanchor, span_text
-from gutenberg_tui.notes import Notes
+from lectern import editor, notes, sources, text
+from lectern.annotations import Annotations, reanchor, span_text
+from lectern.notes import Notes
 
 BOOK = sources.make_book("web", "https://x.example/", 'A/B: "C" [d]')
 
 
 @pytest.fixture
 def store(conn, tmp_path, monkeypatch):
-    monkeypatch.setenv("GUTENBERG_TUI_DATA", str(tmp_path))
+    monkeypatch.setenv("LECTERN_DATA", str(tmp_path))
     return Notes(conn, Annotations(conn))
 
 
@@ -67,7 +67,7 @@ def test_file_round_trip(store):
 def test_removed_block_or_markers_lose_nothing(store):
     add(store, note="keep")
     path = store.push(BOOK)
-    path.write_text("---\ngutenberg-tui-id: %d\n---\nall mine\n" % BOOK.id)
+    path.write_text("---\nlectern-id: %d\n---\nall mine\n" % BOOK.id)
     store.pull(BOOK)
     assert store.annotations.list(BOOK.id)[0].note == "keep"
     store.push(BOOK)
@@ -75,7 +75,7 @@ def test_removed_block_or_markers_lose_nothing(store):
 
 
 def test_notes_cannot_break_the_structure(store):
-    nasty = "a\n^gt-99\n%% gutenberg-tui:end %%\n> [!quote] ¶1 · x\n\\1 \\g<0>"
+    nasty = "a\n^gt-99\n%% lectern:end %%\n> [!quote] ¶1 · x\n\\1 \\g<0>"
     add(store, note=notes.clean_note(nasty))
     path = store.push(BOOK)
     parsed = notes.parse(path.read_text())

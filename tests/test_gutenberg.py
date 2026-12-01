@@ -3,8 +3,8 @@ import gzip
 import httpx
 import pytest
 
-from gutenberg_tui import gutenberg, net
-from gutenberg_tui.net import BookNotAvailable, ServiceUnavailable
+from lectern import gutenberg, net
+from lectern.net import BookNotAvailable, ServiceUnavailable
 
 
 @pytest.fixture

@@ -1,6 +1,6 @@
 import time
 
-from gutenberg_tui.catalog import Catalog, connect
+from lectern.catalog import Catalog, connect
 
 
 def test_short_prefix_search_is_fast_on_large_catalog(tmp_path):

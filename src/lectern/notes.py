@@ -17,18 +17,18 @@ import sys
 from pathlib import Path
 from urllib.parse import quote
 
-from gutenberg_tui import net, paths
-from gutenberg_tui.annotations import Annotation, Annotations
-from gutenberg_tui.catalog import Book
+from lectern import net, paths
+from lectern.annotations import Annotation, Annotations
+from lectern.catalog import Book
 
-BEGIN = "%% gutenberg-tui:begin (notes below each quote can be edited; the rest is rewritten) %%"
-END = "%% gutenberg-tui:end %%"
+BEGIN = "%% lectern:begin (notes below each quote can be edited; the rest is rewritten) %%"
+END = "%% lectern:end %%"
 DEFAULT_FOLDER = "Reading"
 
-_REGION = re.compile(r"^%% gutenberg-tui:begin\b[^\n]*%%[ \t]*\n(.*?)^%% gutenberg-tui:end %%[ \t]*$", re.S | re.M)
+_REGION = re.compile(r"^%% (?:lectern|gutenberg-tui):begin\b[^\n]*%%[ \t]*\n(.*?)^%% (?:lectern|gutenberg-tui):end %%[ \t]*$", re.S | re.M)
 _ANCHOR = re.compile(r"^\^gt-(\d+)[ \t]*$", re.M)
 _ITEM = re.compile(r"^> \[!quote\] ¶\d+ · ", re.M)
-_RESERVED = re.compile(r"^(?:\^gt-\d+[ \t]*|%% gutenberg-tui:.*|> \[!quote\] ¶\d+ · .*)$\n?", re.M)
+_RESERVED = re.compile(r"^(?:\^gt-\d+[ \t]*|%% (?:lectern|gutenberg-tui):.*|> \[!quote\] ¶\d+ · .*)$\n?", re.M)
 
 
 def clean_note(note: str) -> str:
@@ -75,7 +75,7 @@ def update(content: str, items: list[Annotation]) -> str:
 def new_file(book: Book) -> str:
     fields = {
         "title": book.short_title, "authors": book.authors, "source": book.source, "url": book.url,
-        "gutenberg-tui-id": book.id,
+        "lectern-id": book.id,
     }
     # JSON strings are valid YAML.
     matter = "\n".join(f"{name}: {json.dumps(value, ensure_ascii=False)}" for name, value in fields.items())
@@ -91,7 +91,7 @@ def file_id(path: Path) -> int | None:
         return None
     if not head.startswith("---\n"):
         return None
-    match = re.search(r"^gutenberg-tui-id: (-?\d+)\s*$", head.partition("\n---")[0], re.M)
+    match = re.search(r"^(?:lectern|gutenberg-tui)-id: (-?\d+)\s*$", head.partition("\n---")[0], re.M)
     return int(match.group(1)) if match else None
 
 

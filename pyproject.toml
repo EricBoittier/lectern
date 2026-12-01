@@ -1,7 +1,7 @@
 [project]
-name = "gutenberg-tui"
-version = "0.1.0"
-description = "Add your description here"
+name = "lectern"
+version = "0.2.0"
+description = "Search, read and annotate texts in the terminal"
 readme = "README.md"
 authors = [
     { name = "Simon Tjell", email = "simon@simplesystemer.dk" }
@@ -10,6 +10,7 @@ requires-python = ">=3.12"
 dependencies = [
     "httpx>=0.28.1",
     "lxml>=6.2.1",
+    "pillow>=13.0.0",
     "platformdirs>=4.12.2",
     "pypdf>=7.2.0",
     "textual>=8.2.8",
@@ -17,10 +18,11 @@ dependencies = [
 ]
 
 [project.scripts]
-gutenberg-tui = "gutenberg_tui:main"
+lectern = "lectern:main"
+gutenberg-tui = "lectern:main"  # the former name
 
 [build-system]
-requires = ["uv_build>=0.12.3,<0.13.0"]
+requires = ["uv_build>=0.12.3,<0.14"]
 build-backend = "uv_build"
 
 [dependency-groups]

@@ -1,4 +1,4 @@
-# gutenberg-tui
+# lectern
 
 A terminal UI for [Project Gutenberg](https://www.gutenberg.org), Wikipedia,
 Wikisource, Wikibooks, the [Internet Archive](https://archive.org), Standard
@@ -22,15 +22,15 @@ indexes it locally. It refreshes the catalogue in the background when it is
 more than a week old, or on demand with `r`. When gutenberg.org is down, the official pglaf.org mirrors
 are used instead.
 
-If `uv run gutenberg-tui` says `No module named 'gutenberg_tui'`, the repository
+If `uv run lectern` says `No module named 'lectern'`, the repository
 is probably in a folder synced by iCloud. iCloud marks everything in `.venv` as
 hidden, and Python then ignores the editable install. Keep the environment
 outside the synced folder:
 
 ```bash
 rm -rf .venv
-uv venv ~/.local/share/venvs/gutenberg-tui
-ln -s ~/.local/share/venvs/gutenberg-tui .venv
+uv venv ~/.local/share/venvs/lectern
+ln -s ~/.local/share/venvs/lectern .venv
 uv sync
 ```
 
@@ -102,9 +102,9 @@ match. Reading positions are remembered for books on the shelf.
 
 ## Data
 
-Everything lives in `~/.local/share/gutenberg-tui/` on Linux,
-`~/Library/Application Support/gutenberg-tui/` on macOS (or the directory named by
-`GUTENBERG_TUI_DATA`): `catalog.db` holds the catalogue index, the shelf and
+Everything lives in `~/.local/share/lectern/` on Linux,
+`~/Library/Application Support/lectern/` on macOS (or the directory named by
+`LECTERN_DATA`): `catalog.db` holds the catalogue index, the shelf and
 reading positions; `books/` holds downloaded texts. Books you have
 opened once or added to the shelf can be read offline.
 

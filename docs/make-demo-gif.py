@@ -8,17 +8,17 @@ import asyncio, os, sys
 from pathlib import Path
 
 DATA = Path(sys.argv[1]); OUT = Path(sys.argv[2])
-os.environ["GUTENBERG_TUI_DATA"] = str(DATA)
-from gutenberg_tui.app import GutenbergApp
+os.environ["LECTERN_DATA"] = str(DATA)
+from lectern.app import LecternApp
 
-app = GutenbergApp(db_path=DATA / "catalog.db")
+app = LecternApp(db_path=DATA / "catalog.db")
 app.shelf.remove(31100)  # start from a clean shelf
 frames: list[tuple[str, float]] = []
 
 def snap(hold: float) -> None:
     n = len(frames)
     path = OUT / f"{n:03d}.svg"
-    path.write_text(app.export_screenshot(title="gutenberg-tui"))
+    path.write_text(app.export_screenshot(title="lectern"))
     frames.append((path.name, hold))
 
 async def main() -> None:

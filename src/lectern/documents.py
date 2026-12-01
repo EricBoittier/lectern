@@ -14,9 +14,9 @@ from urllib.parse import unquote, urljoin
 from lxml import etree
 from lxml import html as lxml_html
 
-from gutenberg_tui import htmltext, text
-from gutenberg_tui.net import BookNotAvailable, Document
-from gutenberg_tui.remote import Tick, no_tick
+from lectern import htmltext, text
+from lectern.net import BookNotAvailable, Document
+from lectern.remote import Tick, no_tick
 
 MAX_UNPACKED = 100_000_000
 FEED_ROOTS = {"rss", "feed", "RDF"}

@@ -14,9 +14,9 @@ from textual.message import Message
 from textual.scroll_view import ScrollView
 from textual.strip import Strip
 
-from gutenberg_tui import text
-from gutenberg_tui.annotations import COLOURS, Annotation, Position, span_text
-from gutenberg_tui.query import smartcase
+from lectern import text
+from lectern.annotations import COLOURS, Annotation, Position, span_text
+from lectern.query import smartcase
 
 # Black on a pastel reads well on dark and light terminals alike.
 HIGHLIGHT_STYLES = {

@@ -2,10 +2,10 @@ import pytest
 from textual import events
 from textual.widgets import OptionList, TextArea
 
-from gutenberg_tui import notes, paths
-from gutenberg_tui.app import GutenbergApp, ReaderScreen
-from gutenberg_tui.bookview import BookView
-from gutenberg_tui.notespanel import NotesPanel
+from lectern import notes, paths
+from lectern.app import LecternApp, ReaderScreen
+from lectern.bookview import BookView
+from lectern.notespanel import NotesPanel
 
 TEXT = "Alpha beta gamma. Delta epsilon zeta! Eta theta.\n\nSecond paragraph here.\n\n" + "\n\n".join(
     f"Filler paragraph {i}." for i in range(60)
@@ -14,9 +14,9 @@ TEXT = "Alpha beta gamma. Delta epsilon zeta! Eta theta.\n\nSecond paragraph her
 
 @pytest.fixture
 def app(catalog, tmp_path, monkeypatch):
-    monkeypatch.setenv("GUTENBERG_TUI_DATA", str(tmp_path))
+    monkeypatch.setenv("LECTERN_DATA", str(tmp_path))
     paths.book_path(84).write_text(TEXT, encoding="utf-8")
-    return GutenbergApp(db_path=tmp_path / "catalog.db")
+    return LecternApp(db_path=tmp_path / "catalog.db")
 
 
 async def open_reader(app, pilot):
@@ -135,7 +135,7 @@ async def test_next_highlight(app):
 
 async def test_editor_gets_the_note_file(app, monkeypatch):
     opened = []
-    monkeypatch.setattr(GutenbergApp, "edit_file", lambda self, path, line=None, readonly=False: opened.append((path, line, readonly)))
+    monkeypatch.setattr(LecternApp, "edit_file", lambda self, path, line=None, readonly=False: opened.append((path, line, readonly)))
     async with app.run_test(size=(110, 30)) as pilot:
         await open_reader(app, pilot)
         await pilot.press("e", "E")
