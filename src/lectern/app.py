@@ -651,6 +651,8 @@ class MainScreen(BookActions):
                 return
             self.sub_title = f"{name} — loading…" if query.empty else f"{name} — searching…"
             self.query_one(BookList).show_message(f"Searching {name}…")
+            for pane in self.query(PreviewPane):
+                pane.show(None)
             self.search_online(self._request, self.source, query, app.wiki_language, subscriptions, name)
             return
         books = app.catalog.search(query)
