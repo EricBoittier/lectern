@@ -11,9 +11,11 @@ import httpx
 from lxml import html as lxml_html
 
 from gutenberg_tui import documents, htmltext, net, remote
+from gutenberg_tui import query as queries
 from gutenberg_tui.catalog import Book
 from gutenberg_tui.documents import local
 from gutenberg_tui.net import BookNotAvailable, Progress
+from gutenberg_tui.query import Query
 from gutenberg_tui.remote import MAX_SEARCH_WAIT, SEARCH_LIMIT, Tick, make_book, no_tick
 
 ARXIV_API = "https://export.arxiv.org/api/query"
@@ -32,23 +34,38 @@ def find_doi(value: str) -> str | None:
     return match.group(0).rstrip(".,;)") if match else None
 
 
-def _quoted_words(query: str) -> list[str]:
-    return [f'"{word}"' for word in re.findall(r"\w+", query)]
+def _clauses(query: Query, names: dict[str, str]) -> tuple[list[str], list[str]]:
+    """Wanted and unwanted terms as ``prefix"words"`` clauses.
+
+    ``names`` maps our fields, and '' for anywhere, to the source's prefixes.
+    """
+    wanted, unwanted = [], []
+    for term in query.terms:
+        for value in [term.text] if term.phrase else term.words:
+            (unwanted if term.negated else wanted).append(f'{names[term.field]}"{value}"')
+    return wanted, unwanted
 
 
 # -- arXiv -----------------------------------------------------------------
 
 
-def search_arxiv(http: httpx.Client, query: str, tick: Tick = no_tick) -> list[Book]:
-    if ARXIV_ID.fullmatch(query.strip()):
-        params = {"id_list": query.strip()}
+def search_arxiv(http: httpx.Client, query: str | Query, tick: Tick = no_tick) -> list[Book]:
+    query = queries.parse(query)
+    if ARXIV_ID.fullmatch(query.raw.strip()):
+        params = {"id_list": query.raw.strip()}
     else:
-        words = _quoted_words(query)
-        if not words:
+        wanted, unwanted = _clauses(query, {"": "all:", "title": "ti:", "author": "au:", "subject": "cat:"})
+        wanted = [re.sub(r'^cat:"(.*)"$', r"cat:\1*", clause) for clause in wanted]
+        if query.dated:
+            first, last = query.span
+            wanted.append(f"submittedDate:[{first:%Y%m%d}0000 TO {last:%Y%m%d}2359]")
+        if not wanted:
             return []
         params = {
-            "search_query": " AND ".join(f"all:{word}" for word in words),
-            "max_results": str(SEARCH_LIMIT), "sortBy": "relevance",
+            "search_query": " ANDNOT ".join([" AND ".join(wanted), *unwanted]),
+            "max_results": str(SEARCH_LIMIT),
+            "sortBy": "submittedDate" if query.sort in ("new", "old") else "relevance",
+            "sortOrder": "ascending" if query.sort == "old" else "descending",
         }
     root = documents.parse_xml(remote.get(http, ARXIV_API, params, tick, MAX_SEARCH_WAIT).content)
     books = []
@@ -65,6 +82,7 @@ def search_arxiv(http: httpx.Client, query: str, tick: Tick = no_tick) -> list[B
         books.append(make_book(
             "arxiv", identifier, fields.get("title", [""])[0], authors="; ".join(fields.get("author", [])),
             subjects="; ".join(fields.get("category", [])), issued=fields.get("published", [""])[0][:10],
+            summary=fields.get("summary", [""])[0],
         ))
     return books
 
@@ -92,21 +110,31 @@ def arxiv_text(http: httpx.Client, identifier: str, progress: Progress | None = 
 # -- Europe PMC ------------------------------------------------------------
 
 
-def search_epmc(http: httpx.Client, query: str, tick: Tick = no_tick) -> list[Book]:
-    words = _quoted_words(query)
-    pmcid = re.fullmatch(r"(?i)pmc\d+", query.strip())
+def search_epmc(http: httpx.Client, query: str | Query, tick: Tick = no_tick) -> list[Book]:
+    query = queries.parse(query)
+    pmcid = re.fullmatch(r"(?i)pmc\d+", query.raw.strip())
     if pmcid:
         terms = f"PMCID:{pmcid.group(0).upper()}"
-    elif words:
-        terms = f"({' AND '.join(words)}) AND OPEN_ACCESS:y AND IN_EPMC:y"
     else:
-        return []
-    params = {"query": terms, "format": "json", "pageSize": str(SEARCH_LIMIT), "resultType": "lite"}
+        wanted, unwanted = _clauses(query, {"": "", "title": "TITLE:", "author": "AUTH:", "subject": "KW:"})
+        if query.dated:
+            first, last = query.span
+            wanted.append(f"FIRST_PDATE:[{first.isoformat()} TO {last.isoformat()}]")
+        if query.language:
+            wanted.append(f'LANG:"{query.language}"')
+        if not wanted:
+            return []
+        terms = " AND ".join([f"({' AND '.join(wanted)})", "OPEN_ACCESS:y", "IN_EPMC:y"])
+        terms += "".join(f" NOT {clause}" for clause in unwanted)
+    params = {"query": terms, "format": "json", "pageSize": str(SEARCH_LIMIT), "resultType": "core"}
+    if query.sort in ("new", "old"):
+        params["sort"] = "P_PDATE_D " + ("desc" if query.sort == "new" else "asc")
     data = remote.get_json(http, f"{EPMC_API}/search", params, tick, MAX_SEARCH_WAIT)
     return [
         make_book(
             "epmc", paper["pmcid"], paper.get("title", ""), authors=paper.get("authorString", ""),
-            subjects=paper.get("journalTitle", ""), issued=paper.get("firstPublicationDate", ""),
+            subjects=((paper.get("journalInfo") or {}).get("journal") or {}).get("title", ""), issued=paper.get("firstPublicationDate", ""),
+            summary=documents.fragment_text(paper.get("abstractText") or ""),
         )
         for paper in data.get("resultList", {}).get("result", [])
         if paper.get("pmcid")
@@ -236,20 +264,39 @@ def _openalex_book(work: dict) -> Book:
         authors="; ".join((a.get("author") or {}).get("display_name") or "" for a in (work.get("authorships") or [])[:12]),
         subjects="" if access.get("is_oa", True) else "no free copy known",
         issued=work.get("publication_date") or "",
+        summary=_abstract(work.get("abstract_inverted_index")),
     )
 
 
-def search_openalex(http: httpx.Client, query: str, tick: Tick = no_tick) -> list[Book]:
-    doi = find_doi(query)
+def search_openalex(http: httpx.Client, query: str | Query, tick: Tick = no_tick) -> list[Book]:
+    query = queries.parse(query)
+    doi = find_doi(query.raw)
     if doi:
         return [_openalex_book(_openalex_work(http, doi, tick, MAX_SEARCH_WAIT))]
-    words = " ".join(re.findall(r"\w+", query))
-    if not words:
-        return []
+    words, filters = [], ["is_oa:true"]
+    for term in query.terms:
+        content = f'"{term.text}"' if term.phrase else term.text
+        name = {"title": "title.search", "author": "raw_author_name.search", "subject": "abstract.search"}.get(term.field)
+        if name and not term.negated:
+            filters.append(f"{name}:{content}")
+        else:
+            words.append(f"NOT {content}" if term.negated else content)
+    if query.after:
+        filters.append(f"from_publication_date:{query.after.isoformat()}")
+    if query.before:
+        filters.append(f"to_publication_date:{query.before.isoformat()}")
+    if query.language:
+        filters.append(f"language:{query.language}")
     params = _openalex_params(
-        search=words, filter="is_oa:true", per_page=str(SEARCH_LIMIT),
-        select="id,doi,title,authorships,publication_date,open_access",
+        filter=",".join(filters), per_page=str(SEARCH_LIMIT),
+        select="id,doi,title,authorships,publication_date,open_access,abstract_inverted_index",
     )
+    if words:
+        params["search"] = " ".join(words)
+    if query.sort in ("new", "old"):
+        params["sort"] = "publication_date:" + ("desc" if query.sort == "new" else "asc")
+    elif not words:
+        params["sort"] = "cited_by_count:desc"
     data = remote.get_json(http, OPENALEX_API, params, tick, MAX_SEARCH_WAIT)
     return [_openalex_book(work) for work in data.get("results", [])]
 

@@ -46,7 +46,7 @@ def test_language_cannot_redirect_to_another_host():
     for bad in ("evil.com/", "en.evil", "", "en#", "EN", "a" * 30):
         assert not sources.valid_language(bad)
         with pytest.raises(ValueError):
-            sources._wiki_api("wikipedia", bad)
+            sources.wiki_api("wikipedia", bad)
     assert all(map(sources.valid_language, ("en", "simple", "zh-yue")))
 
 

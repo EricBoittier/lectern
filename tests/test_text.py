@@ -51,6 +51,7 @@ def test_wrap_keeps_verse_lines():
     assert lines == [(0, "  a"), (0, "  b")]
 
 
-def test_find_is_case_insensitive():
-    assert find(["Hello World", "nothing", "world peace"], "WORLD") == [0, 2]
+def test_find_is_smartcase():
+    assert find(["Hello World", "nothing", "world peace"], "world") == [0, 2]
+    assert find(["Hello World", "nothing", "world peace"], "World") == [0]
     assert find(["x"], "  ") == []

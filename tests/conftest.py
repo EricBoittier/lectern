@@ -28,3 +28,10 @@ def catalog(conn, csv_path):
     cat = Catalog(conn)
     cat.import_csv(csv_path)
     return cat
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    """Keep the developer's own terminal and editor settings out of the tests."""
+    monkeypatch.setenv("KITTY_CONFIG_DIRECTORY", str(tmp_path / "no-kitty"))
+    monkeypatch.delenv("NVIM", raising=False)

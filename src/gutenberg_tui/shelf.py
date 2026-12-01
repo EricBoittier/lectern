@@ -32,10 +32,6 @@ class Shelf:
     def remove(self, book_id: int) -> None:
         with self.conn:
             self.conn.execute("DELETE FROM shelf WHERE book_id = ?", (book_id,))
-            # Texts with notes stay known, so that the notes can be found again.
-            self.conn.execute(
-                "DELETE FROM remote_books WHERE id = ? AND id NOT IN (SELECT book_id FROM annotations)", (book_id,)
-            )
 
     def contains(self, book_id: int) -> bool:
         return (

@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import csv
+import difflib
 import re
 import sqlite3
-from dataclasses import dataclass
+import unicodedata
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote
 from typing import Iterator
+
+from gutenberg_tui import query as queries
+from gutenberg_tui.query import Query, Term
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -44,6 +49,9 @@ CREATE TABLE IF NOT EXISTS annotations (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS annotations_by_book ON annotations (book_id);
+CREATE TABLE IF NOT EXISTS history (
+    book_id INTEGER PRIMARY KEY, opened_at TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS note_files (book_id INTEGER PRIMARY KEY, path TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS feeds (url TEXT PRIMARY KEY, title TEXT NOT NULL);
 -- Shelved texts from sources other than Gutenberg; their ids are negative.
@@ -80,6 +88,7 @@ class Book:
     issued: str
     source: str = "gutenberg"
     key: str = ""  # identifies the text within a source other than Gutenberg
+    summary: str = field(default="", compare=False)  # for the preview; not stored
 
     @property
     def short_title(self) -> str:
@@ -119,7 +128,45 @@ def _row_to_book(row: sqlite3.Row) -> Book:
     )
 
 
-_TOKEN = re.compile(r"\w+", re.UNICODE)
+_FTS_COLUMNS = {"title": "title", "author": "authors", "subject": "subjects bookshelves"}
+
+
+def _fold(word: str) -> str:
+    """Lower case without diacritics, as in the full-text index."""
+    decomposed = unicodedata.normalize("NFKD", word.lower())
+    return "".join(char for char in decomposed if not unicodedata.combining(char))
+
+
+def _fts(term: Term) -> str:
+    """A term in FTS5 syntax. Words hold only word characters."""
+    if term.phrase:
+        expression = f'"{term.text}"'
+    else:
+        expression = " AND ".join(f'"{word}"' + ("" if term.exact else "*") for word in term.words)
+    columns = f"{{{_FTS_COLUMNS[term.field]}}} : " if term.field else ""
+    return f"({columns}({expression}))"
+
+
+def _filters(query: Query) -> tuple[list[str], list]:
+    where: list[str] = []
+    values: list = []
+    if query.after:
+        where.append("b.issued >= ?")
+        values.append(query.after.isoformat())
+    if query.before:
+        where.append("b.issued <= ?")
+        values.append(query.before.isoformat())
+    if query.language:
+        where.append("'; ' || b.language || ';' LIKE ?")
+        values.append(f"%; {query.language};%")
+    if query.era:
+        where.append("alive(b.authors, ?, ?)")
+        values += query.era
+    for term in query.negative:
+        where.append("b.id NOT IN (SELECT rowid FROM books_fts WHERE books_fts MATCH ?)")
+        values.append(_fts(term))
+    return where, values
+
 
 _COLUMNS = "id, title, language, authors, subjects, bookshelves, issued"
 _BOOK_COLUMNS = ", ".join(f"b.{column}" for column in _COLUMNS.split(", "))
@@ -129,6 +176,8 @@ def connect(db_path: Path | str) -> sqlite3.Connection:
     conn = sqlite3.connect(str(db_path), check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    conn.create_function("alive", 3, queries.alive, deterministic=True)
+    conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS temp.vocabulary USING fts5vocab('main', 'books_fts', 'row')")
     return conn
 
 
@@ -196,22 +245,64 @@ class Catalog:
         ).fetchone()
         return _row_to_book(row) if row else None
 
-    def search(self, query: str, limit: int = 200) -> list[Book]:
-        tokens = _TOKEN.findall(query)
-        if not tokens:
+    def find(self, book_id: int) -> Book | None:
+        """A book of any source that was opened or shelved."""
+        if book_id >= 0:
+            return self.get(book_id)
+        row = self.conn.execute(
+            f"SELECT {_COLUMNS}, source, key FROM remote_books WHERE id = ?", (book_id,)
+        ).fetchone()
+        return _row_to_book(row) if row else None
+
+    def suggest(self, query: str | Query) -> str | None:
+        """The query with misspelt words replaced by the closest known ones."""
+        parsed = queries.parse(query)
+        raw = parsed.raw
+        changed = False
+        for word in dict.fromkeys(parsed.words):
+            key = _fold(word)
+            known = self.conn.execute(
+                "SELECT 1 FROM vocabulary WHERE term >= ? AND term < ? LIMIT 1", (key, key + "\U0010ffff")
+            ).fetchone()
+            if known or len(key) < 4:
+                continue
+            rows = self.conn.execute(
+                "SELECT term, doc FROM vocabulary WHERE term >= ? AND term < ? AND length(term) BETWEEN ? AND ?",
+                (key[0], key[0] + "\U0010ffff", len(key) - 2, len(key) + 2),
+            ).fetchall()
+            counts = {row["term"]: row["doc"] for row in rows}
+            close = difflib.get_close_matches(key, counts, n=5, cutoff=0.75)
+            if close:
+                best = max(close, key=lambda t: (difflib.SequenceMatcher(None, key, t).ratio(), counts[t]))
+                raw = re.sub(rf"\b{re.escape(word)}\b", best, raw)
+                changed = True
+        return raw if changed else None
+
+    def search(self, query: str | Query, limit: int = 200) -> list[Book]:
+        parsed = queries.parse(query)
+        if parsed.empty:
             return self.recent(limit)
-        match = " ".join(f'"{token}"*' for token in tokens)
+        where, values = _filters(parsed)
+        order = {"new": "b.issued DESC, b.id DESC", "old": "b.issued, b.id", "title": "b.title COLLATE NOCASE"}.get(parsed.sort)
+        match = " AND ".join(_fts(term) for term in parsed.positive)
+        if not match:
+            rows = self.conn.execute(
+                f"SELECT {_BOOK_COLUMNS} FROM books b WHERE {' AND '.join(where) or '1'}"
+                f" ORDER BY {order or 'b.issued DESC, b.id DESC'} LIMIT ?",
+                (*values, limit),
+            ).fetchall()
+            return [_row_to_book(row) for row in rows]
         # Rank inside the FTS query itself: a correlated bm25() subquery
         # would run one full-text match per row and freeze on short prefixes.
         rows = self.conn.execute(
             f"""
             SELECT {_BOOK_COLUMNS}
             FROM books_fts JOIN books b ON b.id = books_fts.rowid
-            WHERE books_fts MATCH ?
-            ORDER BY bm25(books_fts, 10.0, 5.0, 1.0, 1.0)
+            WHERE {' AND '.join(['books_fts MATCH ?', *where])}
+            ORDER BY {order or 'bm25(books_fts, 10.0, 5.0, 1.0, 1.0)'}
             LIMIT ?
             """,
-            (match, limit),
+            (match, *values, limit),
         ).fetchall()
         return [_row_to_book(row) for row in rows]
 

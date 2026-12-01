@@ -8,8 +8,10 @@ import httpx
 from lxml import html as lxml_html
 
 from gutenberg_tui import documents, net, remote
+from gutenberg_tui import query as queries
 from gutenberg_tui.catalog import Book
 from gutenberg_tui.net import BookNotAvailable, Progress
+from gutenberg_tui.query import Query
 from gutenberg_tui.remote import MAX_SEARCH_WAIT, Tick, make_book, no_tick
 
 SITE = "https://standardebooks.org"
@@ -17,8 +19,8 @@ KEY = re.compile(r"[a-z0-9-]+(?:/[a-z0-9_-]+)+")
 FRONT_AND_BACK_MATTER = ("titlepage", "imprint", "colophon", "uncopyright", "copyright-page", "halftitlepage", "loi")
 
 
-def search(http: httpx.Client, query: str, tick: Tick = no_tick) -> list[Book]:
-    page = remote.get(http, f"{SITE}/ebooks", {"query": query.strip(), "per-page": "48"}, tick, MAX_SEARCH_WAIT)
+def search(http: httpx.Client, query: str | Query, tick: Tick = no_tick) -> list[Book]:
+    page = remote.get(http, f"{SITE}/ebooks", {"query": " ".join(queries.parse(query).words), "per-page": "48"}, tick, MAX_SEARCH_WAIT)
     return parse_results(page.content)
 
 

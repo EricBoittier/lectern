@@ -106,8 +106,39 @@ def line_starts(paras: list[str], lines: list[tuple[int, str]]) -> list[int]:
 
 
 def find(paras: list[str], needle: str) -> list[int]:
-    """Indices of paragraphs containing ``needle`` (case-insensitive)."""
-    needle = needle.strip().lower()
+    """Indices of paragraphs containing ``needle``; capitals make it case-sensitive."""
+    needle = needle.strip()
     if not needle:
         return []
+    if needle != needle.lower():  # smartcase: capitals make it case-sensitive
+        return [i for i, para in enumerate(paras) if needle in para]
     return [i for i, para in enumerate(paras) if needle in para.lower()]
+
+
+_HEADING = re.compile(
+    r"(?:(?i:chapter|book|part|section|letter|act|scene|volume|canto|preface|introduction|prologue|epilogue|appendix|"
+    r"abstract|contents|references|conclusions?|chapitre|livre|partie|kapitel|teil)\b|\d+(?:\.\d+)*\.?\s+[A-ZÀ-Þ]|"
+    r"[IVXLC]+\.?(?:\s|$))"
+)
+
+
+def headings(paras: list[str]) -> list[int]:
+    """Indices of paragraphs that look like headings."""
+    found = []
+    for index, para in enumerate(paras):
+        line = " ".join(para.split())
+        if not line or len(line) > 80 or para.count("\n") > 2 or "|" in line or "•" in line:
+            continue
+        if not any(char.isalnum() for char in line) or line.endswith((",", ";", ":")):
+            continue
+        capitals = line == line.upper() and sum(char.isalpha() for char in line) >= 3
+        marked = bool(_HEADING.match(line)) and not line.endswith((".”", "?", "!")) and len(line) <= 60
+        following = paras[index + 1] if index + 1 < len(paras) else ""
+        # wiki subheadings: a short line without a full stop before real prose
+        bare = (
+            line[0].isupper() and len(line) <= 60 and not line.endswith((".", "!", "?", "”", '"', ")"))
+            and not para.startswith(" ") and len(following) > 120 and "\n" not in following
+        )
+        if capitals or marked or bare:
+            found.append(index)
+    return found

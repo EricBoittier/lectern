@@ -30,10 +30,11 @@ def remote_id(source: str, key: str) -> int:
 
 
 def make_book(source: str, key: str, title: str, **fields: str) -> Book:
+    summary = text.strip_controls(fields.pop("summary", "")).strip()
     values = dict(authors="", language="", subjects="", bookshelves="", issued="")
     values.update(fields)
     values = {name: _one_line(value) for name, value in values.items()}
-    return Book(id=remote_id(source, key), title=_one_line(title) or key, source=source, key=key, **values)
+    return Book(id=remote_id(source, key), title=_one_line(title) or key, source=source, key=key, summary=summary, **values)
 
 
 def _one_line(value: str) -> str:

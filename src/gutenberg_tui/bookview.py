@@ -16,6 +16,7 @@ from textual.strip import Strip
 
 from gutenberg_tui import text
 from gutenberg_tui.annotations import COLOURS, Annotation, Position, span_text
+from gutenberg_tui.query import smartcase
 
 # Black on a pastel reads well on dark and light terminals alike.
 HIGHLIGHT_STYLES = {
@@ -68,6 +69,8 @@ class BookView(ScrollView):
         self.match_index = -1
         self.cursor: Position | None = None  # start of a word; None: not selecting
         self.anchor: Position | None = None  # where the selection began
+        self.flash: str | None = None  # characters typed for a jump
+        self._targets: dict[str, Position] = {}  # label -> position
         self._highlights: dict[int, list[tuple[int, int, Style]]] = {}
         self._mouse_from: Position | None = None
         self._dragged = False
@@ -78,7 +81,8 @@ class BookView(ScrollView):
 
     def set_paragraphs(self, paras: list[str], top_paragraph: int = 0) -> None:
         self.paras = paras
-        self.cursor = self.anchor = self._mouse_from = None
+        self.cursor = self.anchor = self._mouse_from = self.flash = None
+        self._targets = {}
         self._pending_top = top_paragraph
         self._rewrap()
 
@@ -184,7 +188,20 @@ class BookView(ScrollView):
         if not self.matches:
             return
         self.match_index = index % len(self.matches)
-        self.scroll_to_paragraph(self.matches[self.match_index])
+        para = self.matches[self.match_index]
+        fold = str if smartcase(self.needle) else str.lower
+        offset = max(0, fold(self.paras[para]).find(fold(self.needle)))
+        self.centre((para, offset))
+        self.refresh()
+
+    def centre(self, position: Position) -> None:
+        """Scroll a position to the middle of the page."""
+        if self.lines:
+            y = self._line_of(position) - self.size.height // 2
+            self.scroll_to(y=max(0, y), animate=False, force=True)
+
+    def clear_search(self) -> None:
+        self.needle, self.matches, self.match_index = "", [], -1
         self.refresh()
 
     def next_match(self) -> None:
@@ -303,13 +320,73 @@ class BookView(ScrollView):
         if 0 <= para < len(self.paras):
             self._set_cursor((para, 0))
 
+    # -- flash jumps -------------------------------------------------------
+
+    def start_flash(self) -> None:
+        """Jump: type two characters, then the label of a match."""
+        self.flash = ""
+        self._targets = {}
+        self.refresh()
+        self.post_message(self.SelectionChanged())
+
+    def _stop_flash(self) -> None:
+        self.flash = None
+        self._targets = {}
+        self.refresh()
+        self.post_message(self.SelectionChanged())
+
+    def _flash_key(self, event: events.Key) -> None:
+        assert self.flash is not None
+        char = event.character or ""
+        if event.key == "escape" or not char.isprintable() or not char:
+            self._stop_flash()
+        elif len(self.flash) < 2:
+            self.flash += char
+            if len(self.flash) == 2:
+                self._targets = self._flash_targets(self.flash)
+                if len(self._targets) <= 1:
+                    target = next(iter(self._targets.values()), None)
+                    self._stop_flash()
+                    self._land(target)
+            self.refresh()
+            self.post_message(self.SelectionChanged())
+        else:
+            target = self._targets.get(char)
+            self._stop_flash()
+            self._land(target)
+
+    def _land(self, target: Position | None) -> None:
+        if target:
+            self._set_cursor(target)
+
+    def _flash_targets(self, needle: str) -> dict[str, Position]:
+        fold = str if smartcase(needle) else str.lower
+        top = int(self.scroll_offset.y)
+        found: list[Position] = []
+        for y in range(top, min(top + self.size.height, len(self.lines))):
+            para, line = self.lines[y]
+            hay = fold(line)
+            indent = len(line) - len(line.lstrip())
+            at = hay.find(needle)
+            while at >= 0:
+                found.append((para, self.starts[y] + at - indent))
+                at = hay.find(needle, at + 1)
+        return dict(zip("asdfghjklqwertyuiopzxcvbnmASDFGHJKLQWERTYUIOPZXCVBNM", found))
+
     def on_key(self, event: events.Key) -> None:
+        if self.flash is not None:
+            self._flash_key(event)
+            event.stop()
+            event.prevent_default()
+            return
         if not self.selecting:
             return
         assert self.cursor is not None
         key = event.key
         if key in ("escape", "q"):
             self.stop_selecting()
+        elif key == "s":
+            self.start_flash()
         elif key in ("h", "left"):
             self._move_word(-1)
         elif key in ("l", "right", "w"):
@@ -409,7 +486,8 @@ class BookView(ScrollView):
         if self.needle and para in self.matches:
             current = self.match_index >= 0 and self.matches[self.match_index] == para
             mark = Style(reverse=True, bold=current)
-            needle, lower = self.needle.lower(), line.lower()
+            fold = str if smartcase(self.needle) else str.lower
+            needle, lower = fold(self.needle), fold(line)
             hit = lower.find(needle)
             while hit >= 0:
                 layers.append((hit, hit + len(needle), mark))
@@ -424,6 +502,19 @@ class BookView(ScrollView):
                 layers.append((start, end, style))
             if para == self.cursor[0]:
                 layers.append((self.cursor[1] + shift, self._word_end(self.cursor) + shift, Style(reverse=True, bold=True)))
+        labels = {
+            target[1] + shift + 2: label
+            for label, target in self._targets.items()
+            if target[0] == para and indent <= target[1] + shift <= len(line) - 2
+            and self.starts[index] <= target[1] < self.starts[index] + len(line)
+        }
+        if labels:
+            chars = list(line.ljust(max(labels) + 1))
+            for at, label in labels.items():
+                chars[at] = label
+                layers.append((at - 2, at, Style(bold=True, underline=True)))
+                layers.append((at, at + 1, Style(color="black", bgcolor="#ff5fd7", bold=True)))
+            line = "".join(chars)
         layers = [(max(a, indent), min(b, len(line)), style) for a, b, style in layers]
         layers = [layer for layer in layers if layer[0] < layer[1]]
         if not layers:

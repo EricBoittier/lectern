@@ -14,8 +14,10 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 import httpx
 
 from gutenberg_tui import documents, feeds, gutenberg, htmltext, net, news, papers, remote, standardebooks
+from gutenberg_tui import query as queries
 from gutenberg_tui.catalog import Book
 from gutenberg_tui.net import BookNotAvailable, Progress
+from gutenberg_tui.query import Query
 from gutenberg_tui.remote import MAX_SEARCH_WAIT, SEARCH_LIMIT, Tick, make_book, no_tick
 
 MAX_SUBPAGES = 200
@@ -33,6 +35,16 @@ SEARCHABLE = {
     "arxiv": "arXiv", "epmc": "Europe PMC", "openalex": "OpenAlex", "hn": "Hacker News", FEEDS: "Feeds",
 }
 NAMES = {**SEARCHABLE, WEB: "Web"}
+# The filters each source understands; see query.unsupported.
+SUPPORTED = {
+    **{wiki: ("sort", "fields", "exclusion") for wiki in WIKIS},
+    ARCHIVE: ("dates", "lang", "sort", "fields", "exclusion"),
+    "arxiv": ("dates", "sort", "fields", "exclusion"),
+    "epmc": ("dates", "lang", "sort", "fields", "exclusion"),
+    "openalex": ("dates", "lang", "sort", "fields", "exclusion"),
+    "hn": ("dates", "sort", "fields", "exclusion"),
+    FEEDS: ("dates", "sort", "fields", "exclusion"),
+}
 # Sources that have something to show without a query.
 ALWAYS_LISTED = {GUTENBERG, "hn", FEEDS}
 # Sources whose long works are split into subpages (Dracula/Chapter 1, ...).
@@ -51,7 +63,7 @@ def valid_language(code: str) -> bool:
 
 def search(
     source: str,
-    query: str,
+    query: str | Query,
     language: str = "en",
     tick: Tick = no_tick,
     subscriptions: list[feeds.Feed] | None = None,
@@ -62,9 +74,13 @@ def search(
     ``tick`` is called while waiting and may raise to abandon the search.
     ``warn`` is told about partial failures.
     """
+    query = queries.parse(query)
+    ignored = queries.unsupported(query, *SUPPORTED.get(source, ()))
+    if ignored:
+        warn(f"{NAMES[source]} cannot filter by {', '.join(ignored)}; ignored")
     if source == FEEDS:
         return feeds.latest(subscriptions or [], query, tick, warn)
-    if not query.strip() and source not in ALWAYS_LISTED:
+    if not query.words and not (source in ("arxiv", "epmc", "openalex", ARCHIVE) and not query.empty) and source not in ALWAYS_LISTED:
         return []
     with net.client() as http:
         if source in WIKIS:
@@ -80,19 +96,29 @@ def search(
     raise ValueError(f"unknown source {source!r}")
 
 
-def _wiki_api(source: str, language: str) -> str:
+def wiki_api(source: str, language: str) -> str:
     if not valid_language(language):
         raise ValueError(f"invalid language code {language!r}")
     return f"https://{language}.{source}.org/w/api.php"
 
 
-def _search_wiki(http: httpx.Client, source: str, query: str, language: str, tick: Tick) -> list[Book]:
+def _wiki_query(query: Query) -> str:
+    """The query in CirrusSearch syntax."""
+    out = []
+    for term in query.terms:
+        content = f'"{term.text}"' if term.phrase or term.exact or len(term.words) > 1 else term.text
+        out.append(("-" if term.negated else "") + ("intitle:" if term.field == "title" else "") + content)
+    return " ".join(out)
+
+
+def _search_wiki(http: httpx.Client, source: str, query: Query, language: str, tick: Tick) -> list[Book]:
     data = remote.get_json(
         http,
-        _wiki_api(source, language),
+        wiki_api(source, language),
         {
             "action": "query", "format": "json", "formatversion": "2",
-            "generator": "search", "gsrsearch": query.strip(), "gsrlimit": str(SEARCH_LIMIT),
+            "generator": "search", "gsrsearch": _wiki_query(query), "gsrlimit": str(SEARCH_LIMIT),
+            "gsrsort": {"new": "last_edit_desc", "old": "last_edit_asc"}.get(query.sort, "relevance"),
             "gsrnamespace": "0", "prop": "description|info",
         },
         tick, MAX_SEARCH_WAIT,
@@ -111,10 +137,19 @@ def _search_wiki(http: httpx.Client, source: str, query: str, language: str, tic
     ]
 
 
-def archive_query(query: str) -> str:
+def archive_query(query: str | Query) -> str:
     """Every word must occur in the title, creator or subject."""
-    words = [f'"{word}"' for word in re.findall(r"\w+", query)]
-    terms = [f"(title:{w} OR creator:{w} OR subject:{w})" for w in words]
+    query = queries.parse(query)
+    terms = []
+    for term in query.terms:
+        for value in [term.text] if term.phrase else term.words:
+            names = [{"title": "title", "author": "creator", "subject": "subject"}[term.field]] if term.field else ("title", "creator", "subject")
+            terms.append(("NOT " if term.negated else "") + "(" + " OR ".join(f'{name}:"{value}"' for name in names) + ")")
+    if query.dated:
+        first, last = query.span
+        terms.append(f"date:[{first.isoformat()} TO {last.isoformat()}]")
+    if query.language:
+        terms.append(f"language:({query.language})")
     terms += [
         "mediatype:texts",
         "(format:DjVuTXT OR format:Text)",
@@ -127,15 +162,14 @@ def _joined(value) -> str:
     return "; ".join(map(str, value)) if isinstance(value, list) else str(value or "")
 
 
-def _search_archive(http: httpx.Client, query: str, tick: Tick) -> list[Book]:
-    if not re.search(r"\w", query):
-        return []
+def _search_archive(http: httpx.Client, query: Query, tick: Tick) -> list[Book]:
+    order = {"new": "date desc", "old": "date asc", "title": "titleSorter asc"}.get(query.sort, "downloads desc")
     data = remote.get_json(
         http,
         "https://archive.org/advancedsearch.php",
         [("q", archive_query(query))]
-        + [("fl[]", f) for f in ("identifier", "title", "creator", "language", "date", "subject")]
-        + [("sort[]", "downloads desc"), ("rows", str(SEARCH_LIMIT)), ("output", "json")],
+        + [("fl[]", f) for f in ("identifier", "title", "creator", "language", "date", "subject", "description")]
+        + [("sort[]", order), ("rows", str(SEARCH_LIMIT)), ("output", "json")],
         tick, MAX_SEARCH_WAIT,
     )
     return [
@@ -143,6 +177,7 @@ def _search_archive(http: httpx.Client, query: str, tick: Tick) -> list[Book]:
             ARCHIVE, doc["identifier"], _joined(doc.get("title")) or doc["identifier"],
             authors=_joined(doc.get("creator")), language=_joined(doc.get("language")),
             subjects=_joined(doc.get("subject")), issued=_joined(doc.get("date"))[:10],
+            summary=documents.fragment_text(_joined(doc.get("description")))[:4000],
         )
         for doc in data.get("response", {}).get("docs", [])
     ]
@@ -206,7 +241,7 @@ def _wiki_page(http: httpx.Client, api: str, title: str, tick: Tick = no_tick) -
 
 def _wiki_text(http: httpx.Client, book: Book, progress: Progress | None) -> str:
     language, _, name = book.key.partition(":")
-    api = _wiki_api(book.source, language)
+    api = wiki_api(book.source, language)
     title, content, links = _wiki_page(http, api, name)
     parts = [f"{title}\n\n{content}"]
     if book.source in SPLIT_WORKS:

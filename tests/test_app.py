@@ -3,7 +3,7 @@ import threading
 import pytest
 
 from gutenberg_tui import feeds, net, paths, sources
-from gutenberg_tui.app import BookList, BookView, GutenbergApp, MainScreen, ReaderScreen, ShelfScreen
+from gutenberg_tui.app import BookList, BookView, GutenbergApp, InfoScreen, MainScreen, ReaderScreen, ShelfScreen
 from gutenberg_tui.text import strip_boilerplate
 
 BOOK = """*** START OF THE PROJECT GUTENBERG EBOOK FRANKENSTEIN ***
@@ -65,6 +65,9 @@ async def test_open_reader_search_and_shelf(app):
         await pilot.press("a")
         await pilot.pause()
         assert app.shelf.contains(84)
+        await pilot.press("escape")  # clears the search first
+        await pilot.pause()
+        assert isinstance(app.screen, ReaderScreen) and not view.needle
         await pilot.press("escape")
         await pilot.pause()
         assert isinstance(app.screen, MainScreen)
@@ -85,7 +88,7 @@ async def test_online_source_search_read_and_shelve(app, monkeypatch):
     queries = []
 
     def search(source, query, language="en", *args):
-        queries.append((source, query, language))
+        queries.append((source, query.raw, language))
         return [book]
 
     def fetch(book, dest, progress=None):
@@ -215,3 +218,16 @@ async def test_subscribe_and_list_feed(app, monkeypatch):
         await pilot.press("escape")
         await pilot.pause(0.3)
         assert app.screen.query_one(BookList).books == [item]
+
+
+async def test_list_keys_work(app):
+    """a and i come from the base class of the list screens."""
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.press(*"frank")
+        await pilot.pause(0.3)
+        await pilot.press("enter", "a")
+        await pilot.pause(0.2)
+        assert app.shelf.contains(84)
+        await pilot.press("i")
+        await pilot.pause(0.1)
+        assert isinstance(app.screen, InfoScreen)

@@ -11,8 +11,10 @@ from typing import Callable
 from urllib.parse import urljoin, urlsplit
 
 from gutenberg_tui import documents, net
+from gutenberg_tui import query as queries
 from gutenberg_tui.catalog import Book
 from gutenberg_tui.documents import local
+from gutenberg_tui.query import Query
 from gutenberg_tui.remote import Tick, make_book, no_tick
 
 MAX_ITEMS = 300
@@ -103,7 +105,7 @@ def parse(data: bytes, url: str) -> tuple[str, list[tuple[str, Book]]]:
             full_content[link] = body
         when = _date(text_of(entry, "pubDate", "published", "date", "updated"))
         title = plain(text_of(entry, "title")) or plain(body)[:80] or link
-        items.append((when, make_book("web", link, title, authors=feed_title, issued=when[:10])))
+        items.append((when, make_book("web", link, title, authors=feed_title, issued=when[:10], summary=documents.fragment_text(body)[:4000])))
     return feed_title, items
 
 
@@ -122,7 +124,7 @@ def subscribe(url: str, progress: net.Progress | None = None) -> Feed:
 
 
 def latest(
-    subscriptions: list[Feed], query: str = "", tick: Tick = no_tick, warn: Callable[[str], None] = lambda message: None
+    subscriptions: list[Feed], query: str | Query = "", tick: Tick = no_tick, warn: Callable[[str], None] = lambda message: None
 ) -> list[Book]:
     """Items of all feeds, newest first. Raises only if every feed fails."""
 
@@ -133,7 +135,19 @@ def latest(
         except Exception as exc:  # one broken feed must not hide the others
             return exc
 
-    words = query.lower().split()
+    query = queries.parse(query)
+
+    def matches(book: Book) -> bool:
+        fields = {"title": book.title, "author": book.authors, "subject": book.summary}
+        everything = " ".join(fields.values())
+        for term in query.terms:
+            hay = (fields[term.field] if term.field else everything).lower()
+            parts = [term.text] if term.phrase else term.words
+            if all(part.lower() in hay for part in parts) == term.negated:
+                return False
+        first, last = query.span
+        return not query.dated or first.isoformat() <= book.issued <= last.isoformat()
+
     items: dict[str, tuple[str, Book]] = {}
     failures = []
     with ThreadPoolExecutor(8) as pool:
@@ -144,12 +158,13 @@ def latest(
                 failures.append(f"{feed.title}: {net.describe(result)}")
                 continue
             for when, book in result:
-                haystack = f"{book.title} {book.authors}".lower()
-                if all(word in haystack for word in words):
+                if matches(book):
                     items[book.key] = (when, book)
     if failures and len(failures) == len(subscriptions):
         raise net.ServiceUnavailable("; ".join(failures))
     if failures:
         warn("Feeds that failed — " + "; ".join(failures))
-    ordered = sorted(items.values(), key=lambda item: item[0], reverse=True)
+    ordered = sorted(items.values(), key=lambda item: item[0], reverse=query.sort != "old")
+    if query.sort == "title":
+        ordered.sort(key=lambda item: item[1].title.lower())
     return [book for _, book in ordered[:MAX_ITEMS]]
