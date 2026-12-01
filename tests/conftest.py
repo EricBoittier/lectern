@@ -35,3 +35,16 @@ def isolated(tmp_path, monkeypatch):
     """Keep the developer's own terminal and editor settings out of the tests."""
     monkeypatch.setenv("KITTY_CONFIG_DIRECTORY", str(tmp_path / "no-kitty"))
     monkeypatch.delenv("NVIM", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    """Tests that forget to fake a server must not reach a real one."""
+    import httpx
+
+    from lectern import net
+
+    def refuse(request):
+        raise httpx.ConnectError("no network in tests", request=request)
+
+    monkeypatch.setattr(net, "client", lambda: httpx.Client(transport=httpx.MockTransport(refuse)))

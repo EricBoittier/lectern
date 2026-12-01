@@ -85,6 +85,25 @@ def fetch_book(book_id: int, dest: Path, progress: Progress | None = None) -> Pa
     return net.write_atomic(dest, _get_first(book_text_urls(book_id), progress))
 
 
+def fetch_start(book_id: int, count: int) -> str:
+    """The beginning of a book, from the first server that has it."""
+    now = time.monotonic()
+    urls = [url for url in book_text_urls(book_id) if _down_until.get(urlsplit(url).hostname or "", 0) <= now]
+    with net.client() as http:
+        for url in urls or book_text_urls(book_id):
+            try:
+                data = net.get_start(url, count, http)
+            except httpx.HTTPStatusError as exc:
+                _mark_down(urlsplit(url).hostname or "", exc.response)
+                continue
+            except httpx.TransportError:
+                _mark_down(urlsplit(url).hostname or "")
+                continue
+            if data is not None:
+                return data.decode("utf-8-sig", "ignore")
+    raise BookNotAvailable(str(book_id))
+
+
 def read_book(path: Path) -> str:
     data = path.read_bytes()
     for encoding in ("utf-8-sig", "latin-1"):

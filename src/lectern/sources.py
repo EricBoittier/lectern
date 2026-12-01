@@ -445,3 +445,9 @@ def open_location(value: str, dest_for: Callable[[int], Path], progress: Progres
     book = make_book(WEB, url, title, authors=urlsplit(document.url).hostname or "")
     net.write_atomic(dest_for(book.id), _with_title(book.title, extracted.content).encode("utf-8", "replace"))
     return book
+
+
+def lookup(http: httpx.Client, source: str, key: str) -> Book | None:
+    """One paper by its number, with its abstract."""
+    found = {"arxiv": papers.search_arxiv, "epmc": papers.search_epmc}[source](http, key)
+    return found[0] if found else None

@@ -90,6 +90,21 @@ def get_bytes(url: str, progress: Progress | None = None, http: httpx.Client | N
     return get_document(url, progress, http, max_bytes=None).data
 
 
+def get_start(url: str, count: int, http: httpx.Client) -> bytes | None:
+    """The first bytes of a file, or None if it does not exist."""
+    activity.report(f"waiting for {httpx.URL(url).host}")
+    with http.stream("GET", url, headers={"Range": f"bytes=0-{count - 1}"}) as response:
+        if response.status_code in (401, 403, 404, 410):
+            return None
+        response.raise_for_status()
+        data = bytearray()
+        for chunk in response.iter_bytes(8192):
+            data += chunk
+            if len(data) >= count:  # the server may ignore the range
+                break
+    return bytes(data[:count])
+
+
 def get_document(
     url: str,
     progress: Progress | None = None,

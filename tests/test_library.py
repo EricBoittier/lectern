@@ -50,7 +50,7 @@ def test_headings():
 
 def test_preview(catalog, data):
     assert "The monster spoke" in preview.render(catalog.get(84)).plain
-    book = sources.make_book("arxiv", "1", "T [x]", summary="An abstract.")
+    book = sources.make_book("arxiv", "1", "T [x]", summary="An abstract. " * 30)
     assert "An abstract." in preview.render(book).plain and not preview.needs_network(book)
 
 

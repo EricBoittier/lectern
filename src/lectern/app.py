@@ -175,29 +175,30 @@ class PreviewPane(VerticalScroll):
         self._update(preview.details(book) if book else "")
         if book:
             self.load(book)
-            if preview.needs_network(book):
-                self._timer = self.set_timer(self.DELAY, lambda: self.fetch(book))
 
     @work(thread=True, exclusive=True, group="preview")
     def load(self, book: Book) -> None:
         try:
-            content = preview.render(book)
-        except OSError:
-            return
-        self.app.call_from_thread(self._loaded, book, content)
+            wanted = preview.needs_network(book)
+            content = preview.render(book, note="loading a sample…" if wanted else "")
+        except OSError as exc:
+            wanted, content = False, Text(f"No preview: {exc}", style="dim")
+        self.app.call_from_thread(self._loaded, book, content, wanted)
 
     @work(thread=True, exclusive=True, group="preview-fetch")
     def fetch(self, book: Book) -> None:
-        try:
-            with self.app.activities.run("Loading the preview", quiet=True):  # type: ignore[attr-defined]
-                content = preview.render(book, preview.intro(book))
-        except Exception:  # a preview is a bonus
-            return
+        with self.app.activities.run("Loading the preview", quiet=True):  # type: ignore[attr-defined]
+            content = preview.fetch_and_render(book)
         self.app.call_from_thread(self._loaded, book, content)
 
-    def _loaded(self, book: Book, content: Text) -> None:
-        if self.is_attached and book == self.book:
-            self._update(content)
+    def _loaded(self, book: Book, content: Text, fetch: bool = False) -> None:
+        if not self.is_attached or book != self.book:
+            return
+        self._update(content)
+        if fetch:  # not for every line the cursor passes
+            if self._timer:
+                self._timer.stop()
+            self._timer = self.set_timer(self.DELAY, lambda: self.fetch(book))
 
     def _update(self, content: Text | str) -> None:
         self.query_one("#preview-text", Static).update(content)

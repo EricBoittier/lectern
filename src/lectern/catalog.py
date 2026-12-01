@@ -87,7 +87,7 @@ class Book:
     issued: str
     source: str = "gutenberg"
     key: str = ""  # identifies the text within a source other than Gutenberg
-    summary: str = field(default="", compare=False)  # for the preview; not stored
+    summary: str = field(default="", compare=False)  # for the preview
 
     @property
     def short_title(self) -> str:
@@ -124,6 +124,7 @@ def _row_to_book(row: sqlite3.Row) -> Book:
         issued=row["issued"],
         source=row["source"] if "source" in row.keys() else "gutenberg",
         key=row["key"] if "key" in row.keys() else "",
+        summary=row["summary"] if "summary" in row.keys() else "",
     )
 
 
@@ -175,6 +176,9 @@ def connect(db_path: Path | str) -> sqlite3.Connection:
     conn = sqlite3.connect(str(db_path), check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(remote_books)")}
+    if "summary" not in columns:
+        conn.execute("ALTER TABLE remote_books ADD COLUMN summary TEXT NOT NULL DEFAULT ''")
     conn.create_function("alive", 3, queries.alive, deterministic=True)
     conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS temp.vocabulary USING fts5vocab('main', 'books_fts', 'row')")
     return conn
@@ -223,10 +227,12 @@ class Catalog:
         """Remember a text from another source so that it can be shelved."""
         with self.conn:
             self.conn.execute(
-                f"INSERT OR REPLACE INTO remote_books ({_COLUMNS}, source, key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                f"INSERT INTO remote_books ({_COLUMNS}, source, key, summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT (id) DO UPDATE SET title = excluded.title,"
+                " summary = CASE excluded.summary WHEN '' THEN summary ELSE excluded.summary END",
                 (
                     book.id, book.title, book.language, book.authors, book.subjects,
-                    book.bookshelves, book.issued, book.source, book.key,
+                    book.bookshelves, book.issued, book.source, book.key, book.summary,
                 ),
             )
 
@@ -249,7 +255,7 @@ class Catalog:
         if book_id >= 0:
             return self.get(book_id)
         row = self.conn.execute(
-            f"SELECT {_COLUMNS}, source, key FROM remote_books WHERE id = ?", (book_id,)
+            f"SELECT {_COLUMNS}, source, key, summary FROM remote_books WHERE id = ?", (book_id,)
         ).fetchone()
         return _row_to_book(row) if row else None
 
