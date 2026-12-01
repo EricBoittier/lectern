@@ -32,6 +32,7 @@ COMMON: Menu = {
         "full_stop": ("resume last search", "resume"),
     }),
     "o": ("open URL, DOI or arXiv", "open_anything"),
+    "r": ("reading aids", "reading"),
     "s": ("shelf", "open_shelf"),
     "p": ("toggle preview", "toggle_preview"),
     "b": ("background", {

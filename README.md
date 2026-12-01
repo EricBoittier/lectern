@@ -25,6 +25,8 @@ notes that live in Neovim and Obsidian.
 - **Previews** — a summary or the opening lines of whatever is highlighted.
 - **Familiar hands** — Vim keys, a which-key menu, Telescope-like pickers, Flash
   jumps.
+- **Reading aids** — emphasised word starts, coloured syllables, quiet function words,
+  focus, spacing, a pacer, OpenDyslexic. All off until you want them.
 - **Good looks** — kitty's colours, translucency, and image backgrounds that keep
   the text readable.
 - **Offline** — what you have opened stays readable. No tracking; the app only ever
@@ -129,6 +131,26 @@ dates; use `era:` for when the author lived.
 Pickers understand fzf's syntax (`'exact ^prefix suffix$ !not`); `ctrl+n` `ctrl+p`
 move, `ctrl+d` `ctrl+u` scroll the preview.
 
+## Reading aids
+
+`space r` opens a menu with a live sample; `R` in the text switches everything on or
+off. `P` starts the pacer, which moves a mark from word to word (`+` `-` speed, `esc`
+stops).
+
+- **Word starts** — the first letters of each word stand out, by weight, colour or both
+- **Syllables** — in alternating colours
+- **Small words** — articles, prepositions and the like step back
+- **Sentences** — every other one in another colour
+- **Focus** — everything but the current paragraph or line steps back
+- **Line spacing**, **column width**, **pacer speed**
+- **Font** — switches kitty to OpenDyslexic and back, in all its windows. Shown in
+  kitty with a `kfont` script in its configuration directory. Elsewhere set your
+  terminal's font to *OpenDyslexicM Nerd Font Mono* (from
+  [Nerd Fonts](https://www.nerdfonts.com)). It has no bold: choose emphasis by colour.
+
+Syllables and function words follow the language of the text. Colours are kept at a
+contrast of at least 4.5:1 on the plain background. Program text is left alone.
+
 ## Formulas
 
 Inline formulas become Unicode (`E = mc²`, `∑ᵢ₌₁ⁿ xᵢ ∈ ℝᵈ`). Displayed ones are
@@ -204,7 +226,8 @@ uv run python docs/make-demo-gif.py /tmp/lectern-demo   # needs a catalogue ther
   [httpx](https://www.python-httpx.org), [lxml](https://lxml.de),
   [trafilatura](https://trafilatura.readthedocs.io),
   [pypdf](https://pypdf.readthedocs.io), [pyte](https://pyte.readthedocs.io),
-  [Pygments](https://pygments.org), [markdown-it-py](https://markdown-it-py.readthedocs.io), [Pillow](https://python-pillow.github.io),
+  [Pygments](https://pygments.org), [Pyphen](https://pyphen.org),
+  [stop-words](https://github.com/Alir3z4/python-stop-words), [markdown-it-py](https://markdown-it-py.readthedocs.io), [Pillow](https://python-pillow.github.io),
   [ziamath](https://ziamath.readthedocs.io), [resvg](https://github.com/linebender/resvg)
   and [pylatexenc](https://pylatexenc.readthedocs.io).
 

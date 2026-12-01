@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Callable
@@ -37,7 +38,7 @@ from textual.widgets.option_list import Option
 from textual.worker import get_current_worker
 
 from lectern import (
-    activity, backdrop, code, documents, editor, feeds, github, graphics, gutenberg, leader, library, net, notes, pageimages, paths, preview, sources, text,
+    activity, aids, backdrop, code, documents, editor, feeds, font, github, graphics, gutenberg, leader, library, net, notes, pageimages, paths, preview, sources, text,
     theme,
 )
 from lectern import query as queries
@@ -462,6 +463,88 @@ class SettingsScreen(ModalScreen[bool]):
             return
         app.notify(f"Notes are kept in {vault or 'the data directory'}")
         self.dismiss(True)
+
+
+class ReadingScreen(ModalScreen[None]):
+    """The menu of the reading aids, with a sample that follows it."""
+
+    BINDINGS = [
+        Binding("escape,q,R", "dismiss", "Close"),
+        Binding("left,h", "step(-1)", "Less", priority=True),
+        Binding("right,l,space,enter", "step(1)", "More", priority=True),
+        Binding("j", "move(1)", "Down", show=False),
+        Binding("k", "move(-1)", "Up", show=False),
+    ]
+
+    DEFAULT_CSS = """
+    ReadingScreen { align: center middle; }
+    ReadingScreen > Vertical {
+        width: 92; max-width: 95%; height: auto; max-height: 95%; border: round $primary; background: $surface; padding: 1 2;
+    }
+    ReadingScreen OptionList { height: auto; border: none; }
+    ReadingScreen #reading-sample { background: $background; padding: 1 2; margin-top: 1; height: auto; }
+    ReadingScreen .hint { color: $text-muted; margin-top: 1; }
+    """
+
+    SAMPLE = (
+        "It is a truth universally acknowledged, that a single man in possession of a good fortune must be in want of a wife. "
+        "However little known the feelings or views of such a man may be on his first entering a neighbourhood, this truth is so "
+        "well fixed in the minds of the surrounding families, that he is considered as the rightful property of some one or other "
+        "of their daughters."
+    )
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Label("Reading aids")
+            yield OptionList(id="reading-settings")
+            yield Static("", id="reading-sample", markup=False)
+            yield Static("", id="reading-hint", classes="hint", markup=False)
+
+    def on_mount(self) -> None:
+        self.names = [*aids.CHOICES, *(["font"] if font.available() else [])]
+        self._fill()
+        options = self.query_one(OptionList)
+        options.highlighted = 0
+        options.focus()
+
+    def _fill(self) -> None:
+        app = self.app
+        assert isinstance(app, LecternApp)
+        settings = app.reading
+        options = self.query_one(OptionList)
+        current = options.highlighted
+        rows = []
+        for name in self.names:
+            if name == "font":
+                label, value, note = "Font", "OpenDyslexic" if font.current() == font.DYSLEXIC else "terminal's own", "changes all kitty windows"
+            else:
+                label, _, note = aids.CHOICES[name]
+                value = getattr(settings, name)
+                value = {True: "on", False: "off"}.get(value, str(value)) if isinstance(value, bool) else str(value)
+            rows.append(Text.assemble(f"{label:<14}", (f"◂ {value:^14} ▸", "bold"), (f"  {note}", "dim")))
+        options.clear_options()
+        options.add_options([Option(row) for row in rows])
+        options.highlighted = current
+        styled = aids.Aids(settings, app.get_css_variables()).apply(self.SAMPLE)
+        self.query_one("#reading-sample", Static).update(styled)
+        self.query_one("#reading-hint", Static).update("j k choose, h l change, esc closes" + ("" if settings.enabled else " — the aids are off"))
+
+    def action_move(self, step: int) -> None:
+        options = self.query_one(OptionList)
+        options.highlighted = ((options.highlighted or 0) + step) % len(self.names)
+
+    def action_step(self, direction: int) -> None:
+        app = self.app
+        assert isinstance(app, LecternApp)
+        name = self.names[self.query_one(OptionList).highlighted or 0]
+        if name == "font":
+            app.switch_font()
+            return
+        settings = app.reading.step(name, direction)
+        if name not in ("enabled", "pace") and not settings.enabled:
+            settings = replace(settings, enabled=True)  # choosing one means wanting it
+        app.set_reading(settings)
+        self._fill()
 
 
 class OpenScreen(ModalScreen[str | None]):
@@ -981,6 +1064,8 @@ class ReaderScreen(Screen):
         Binding("v", "select", "Select"),
         Binding("s", "flash", "Jump", show=False),
         Binding("o", "outline", "Outline"),
+        Binding("R", "toggle_aids", "Reading aids", show=False),
+        Binding("P", "pacer", "Pacer", show=False),
         Binding("c", "comment", "Note"),
         Binding("m", "notes", "Notes panel"),
         Binding("e", "edit_notes", "Notes in editor"),
@@ -1134,6 +1219,7 @@ class ReaderScreen(Screen):
         self.formulas = formulas or {}
         view.pictures = {}
         language = self.language
+        view.set_aids(self._aids())
         view.set_paragraphs(paras, top)
         if language:
             view.styler = code.Styler(language, paras, code.palette(app.get_css_variables()))
@@ -1148,6 +1234,29 @@ class ReaderScreen(Screen):
         self._update_status()
         self.find_page_images()
         self.draw_formulas()
+
+    # -- reading aids ------------------------------------------------------
+
+    def _aids(self) -> aids.Aids:
+        app = self.app
+        assert isinstance(app, LecternApp)
+        return aids.Aids(app.reading, app.get_css_variables(), self.book.language)
+
+    def apply_aids(self) -> None:
+        if self.loaded:
+            self.view.set_aids(self._aids())
+
+    def action_toggle_aids(self) -> None:
+        app = self.app
+        assert isinstance(app, LecternApp)
+        app.set_reading(app.reading.step("enabled", 1))
+        self.notify("Reading aids on; space r changes them" if app.reading.enabled else "Reading aids off", timeout=2)
+
+    def action_pacer(self) -> None:
+        if self.loaded:
+            self.view.focus()
+            self.view.toggle_pacer()
+            self._update_status()
 
     # -- formulas ----------------------------------------------------------
 
@@ -1258,6 +1367,9 @@ class ReaderScreen(Screen):
         view = self.query_one(BookView)
         if view.flash is not None:
             self.sub_title = "JUMP — " + ("type its label" if len(view.flash) == 2 else f"type two characters: {view.flash}")
+            return
+        if view.pacing:
+            self.sub_title = f"{view.percent}% — pacer, {view.pace} words a minute  + - speed  esc stop"
             return
         if view.selecting:
             what = "passage" if view.anchor else "sentence"
@@ -1851,6 +1963,7 @@ class LecternApp(App[None]):
             for screen in self.screen_stack:
                 if isinstance(screen, ReaderScreen) and screen.loaded:
                     screen.draw_formulas()
+                    screen.apply_aids()
 
     # -- backdrop ----------------------------------------------------------
 
@@ -2025,6 +2138,45 @@ class LecternApp(App[None]):
 
     def action_background_fainter(self) -> None:
         self._change_dim(5)
+
+    # -- reading aids ------------------------------------------------------
+
+    @property
+    def reading(self) -> aids.Settings:
+        return aids.Settings.load(self.catalog.get_meta("reading_aids", "{}"))
+
+    def set_reading(self, settings: aids.Settings) -> None:
+        self.catalog.set_meta("reading_aids", settings.dump())
+        self._apply_aids()
+
+    def _apply_aids(self) -> None:
+        for screen in self.screen_stack:
+            if isinstance(screen, ReaderScreen):
+                screen.apply_aids()
+
+    def action_reading(self) -> None:
+        self.push_screen(ReadingScreen())
+
+    @work(thread=True, exclusive=True, group="font")
+    def switch_font(self) -> None:
+        """Between OpenDyslexic and the font used before."""
+        try:
+            with self.activities.run("Changing the font"):
+                before = font.current()
+                if before == font.DYSLEXIC:
+                    font.use(self.catalog.get_meta("font_before", ""))
+                else:
+                    self.catalog.set_meta("font_before", before)
+                    font.use(font.DYSLEXIC)
+        except (OSError, subprocess.SubprocessError) as exc:
+            self.call_from_thread(self.notify, f"Could not change the font: {exc}", severity="error", timeout=8)
+            return
+        self.call_from_thread(self._font_switched)
+
+    def _font_switched(self) -> None:
+        self._write(font.RELOAD)
+        if isinstance(self.screen, ReadingScreen):
+            self.screen._fill()
 
     # -- leader menu and pickers -------------------------------------------
 

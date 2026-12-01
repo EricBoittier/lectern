@@ -14,8 +14,10 @@ from textual.geometry import Size
 from textual.message import Message
 from textual.scroll_view import ScrollView
 from textual.strip import Strip
+from textual.timer import Timer
 
 from lectern import text
+from lectern.aids import Aids, reading_time
 from lectern.annotations import COLOURS, Annotation, Position, span_text
 from lectern.code import Styler
 from lectern.graphics import PLACEHOLDER, Picture
@@ -85,6 +87,10 @@ class BookView(ScrollView):
         self.pictures: dict[int, Picture] = {}  # displayed formulas, by paragraph
         self._picture_rows: dict[int, tuple[Picture, int]] = {}  # line -> row of a picture
         self.styler: Styler | None = None  # colours for program text
+        self.aids: Aids | None = None  # weight and colour for prose
+        self.pacing: Position | None = None  # the word the pacer is at
+        self.pace = 200
+        self._pacer: Timer | None = None
         self._highlights: dict[int, list[tuple[int, int, Style]]] = {}
         self._mouse_from: Position | None = None
         self._dragged = False
@@ -98,6 +104,8 @@ class BookView(ScrollView):
         self.styler = None
         self.cursor = self.anchor = self._mouse_from = self.flash = None
         self._targets = {}
+        if self._pacer:
+            self.stop_pacer()
         self._pending_top = top_paragraph
         self._rewrap()
 
@@ -113,13 +121,102 @@ class BookView(ScrollView):
         top = self._pending_top if self._pending_top is not None else self.top_paragraph
         self._pending_top = None
         self._wrap_width = width
-        self.lines = text.wrap(self.paras, width)
+        self.lines = self._spaced(text.wrap(self.paras, width))
         self._place_pictures(width)
         self.starts = text.line_starts(self.paras, self.lines)
         self.virtual_size = Size(width, len(self.lines))
         self.scroll_to_paragraph(top)
         self.refresh()
         self.post_message(self.Scrolled())
+
+    def _spaced(self, lines: list[tuple[int, str]]) -> list[tuple[int, str]]:
+        """With a blank line between the lines of prose, if that is wanted."""
+        if not self.aids or not self.aids.settings.enabled or self.aids.settings.spacing != "double" or self.styler:
+            return lines
+        out: list[tuple[int, str]] = []
+        for index, (para, line) in enumerate(lines):
+            out.append((para, line))
+            following = lines[index + 1] if index + 1 < len(lines) else None
+            if following and following[0] == para and following[1].strip() and line.strip() and "\n" not in self.paras[para]:
+                out.append((para, ""))
+            elif following and following[0] != para and not line.strip():
+                out.append((para, ""))  # paragraphs stay further apart than lines
+        return out
+
+    # -- reading aids ------------------------------------------------------
+
+    def set_aids(self, aids: Aids | None) -> None:
+        """Change the reading aids, keeping the place."""
+        on = aids is not None and aids.settings.enabled
+        before = self._layout_key()
+        self.aids = aids
+        self.styles.max_width = aids.settings.width if on and aids else 92
+        if aids:
+            self.pace = aids.settings.pace
+        if self.paras and self._layout_key() != before:
+            self._rewrap()
+        self.refresh()
+
+    def _layout_key(self) -> tuple:
+        settings = self.aids.settings if self.aids else None
+        return (settings.enabled and settings.spacing == "double") if settings else False,
+
+    def _in_focus(self, y: int) -> bool:
+        """Whether a line is the one, or in the paragraph, to concentrate on."""
+        assert self.aids is not None
+        focus = self.aids.settings.focus
+        if self.pacing:
+            centre = self._line_of(self.pacing)
+        elif self.cursor:
+            centre = self._line_of(self.cursor)
+        else:
+            centre = int(self.scroll_offset.y) + min(self.size.height // 3, max(len(self.lines) - 1, 0))
+            while centre > 0 and (centre >= len(self.lines) or not self.lines[centre][1].strip()):
+                centre -= 1
+        if focus == "line":
+            return y == centre
+        return self.lines[y][0] == self.lines[centre][0] if centre < len(self.lines) else True
+
+    def toggle_pacer(self) -> None:
+        if self._pacer:
+            self.stop_pacer()
+            return
+        y = int(self.scroll_offset.y)
+        while y < len(self.lines) and not self.lines[y][1].strip():
+            y += 1
+        if y < len(self.lines):
+            self.pacing = self._word_start((self.lines[y][0], self.starts[y]))
+            self._pace_on()
+
+    def stop_pacer(self) -> None:
+        if self._pacer:
+            self._pacer.stop()
+        self._pacer, self.pacing = None, None
+        self.refresh()
+        self.post_message(self.SelectionChanged())
+
+    def _pace_on(self) -> None:
+        if self.pacing is None:
+            return
+        para, start = self.pacing
+        word = self.paras[para][start : self._word_end(self.pacing)]
+        y, top, height = self._line_of(self.pacing), int(self.scroll_offset.y), self.size.height
+        if y >= top + height * 3 // 4 or y < top:
+            self.scroll_to(y=max(0, y - height // 4), animate=False, force=True)
+        self.refresh()
+        self._pacer = self.set_timer(reading_time(word, self.pace), self._pace_next)
+
+    def _pace_next(self) -> None:
+        following = self._next_word(self.pacing, 1) if self.pacing else None
+        if following is None:
+            self.stop_pacer()
+            return
+        self.pacing = following
+        self._pace_on()
+
+    def change_pace(self, amount: int) -> None:
+        self.pace = min(800, max(60, self.pace + amount))
+        self.post_message(self.SelectionChanged())
 
     def _place_pictures(self, width: int) -> None:
         """Put the rows of a picture in place of a formula's text."""
@@ -344,16 +441,21 @@ class BookView(ScrollView):
 
     def _move_word(self, step: int) -> None:
         assert self.cursor is not None
-        para, offset = self.cursor
+        found = self._next_word(self.cursor, step)
+        if found:
+            self._set_cursor(found)
+
+    def _next_word(self, position: Position, step: int) -> Position | None:
+        para, offset = position
         words = [start for start, _ in self._words(para)]
         index = bisect_right(words, offset) - 1 + step
         while not 0 <= index < len(words):
             para += 1 if step > 0 else -1
             if not 0 <= para < len(self.paras):
-                return
+                return None
             words = [start for start, _ in self._words(para)]
             index = 0 if step > 0 else len(words) - 1
-        self._set_cursor((para, words[index]))
+        return para, words[index]
 
     def _move_line(self, step: int) -> None:
         assert self.cursor is not None
@@ -428,6 +530,14 @@ class BookView(ScrollView):
     def on_key(self, event: events.Key) -> None:
         if self.flash is not None:
             self._flash_key(event)
+            event.stop()
+            event.prevent_default()
+            return
+        if self.pacing is not None and event.key in ("escape", "plus", "minus", "equals_sign"):
+            if event.key == "escape":
+                self.stop_pacer()
+            else:
+                self.change_pace(-25 if event.key == "minus" else 25)
             event.stop()
             event.prevent_default()
             return
@@ -581,9 +691,16 @@ class BookView(ScrollView):
         para, line = self.lines[index]
         indent = len(line) - len(line.lstrip())
         shift = indent - self.starts[index]  # paragraph offset -> index in the line
-        layers: list[tuple[int, int, Style]] = [
-            (start + shift, end + shift, style) for start, end, style in (self.styler.spans(para) if self.styler else ())
-        ]
+        if self.styler:
+            base_spans = self.styler.spans(para)
+        elif self.aids and para not in self.pictures:
+            base_spans = self.aids.spans(self.paras[para])
+        else:
+            base_spans = []
+        layers: list[tuple[int, int, Style]] = [(start + shift, end + shift, style) for start, end, style in base_spans]
+        aids = self.aids if self.aids and self.aids.settings.enabled else None
+        if aids and aids.settings.focus != "off" and not self._in_focus(index):
+            layers.append((0, len(line), aids.faint + Style(bold=False)))
         layers += [
             (start + shift, end + shift, style) for start, end, style in self._highlights.get(para, ())
         ]
@@ -606,6 +723,8 @@ class BookView(ScrollView):
                 layers.append((start, end, style))
             if para == self.cursor[0]:
                 layers.append((self.cursor[1] + shift, self._word_end(self.cursor) + shift, Style(reverse=True, bold=True)))
+        if self.pacing and para == self.pacing[0] and self.aids:
+            layers.append((self.pacing[1] + shift, self._word_end(self.pacing) + shift, self.aids.pacer))
         labels = {
             target[1] + shift + 2: label
             for label, target in self._targets.items()
