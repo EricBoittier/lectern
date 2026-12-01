@@ -41,7 +41,7 @@ def paragraphs(text: str) -> list[str]:
     text = strip_controls(text)
     result: list[str] = []
     for block in re.split(r"\n[ \t]*\n+", text):
-        lines = [line.rstrip() for line in block.split("\n") if line.strip()]
+        lines = [line.expandtabs().rstrip() for line in block.split("\n") if line.strip()]
         if not lines:
             continue
         if all(line[0].isspace() for line in lines):
@@ -84,6 +84,25 @@ def wrap(paras: list[str], width: int) -> list[tuple[int, str]]:
     if out:
         out.pop()  # no trailing separator
     return out
+
+
+def line_starts(paras: list[str], lines: list[tuple[int, str]]) -> list[int]:
+    """Where the text of each wrapped line starts in its paragraph.
+
+    Leading spaces of a line do not count, so that offsets survive rewrapping.
+    """
+    starts: list[int] = []
+    current, position = -1, 0
+    for para, line in lines:
+        if para != current:
+            current, position = para, 0
+        stripped = line.strip()
+        found = paras[para].find(stripped, position)
+        if found >= 0:
+            position = found
+        starts.append(position)
+        position += len(stripped)
+    return starts
 
 
 def find(paras: list[str], needle: str) -> list[int]:

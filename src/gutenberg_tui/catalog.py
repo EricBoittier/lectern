@@ -31,6 +31,20 @@ CREATE TABLE IF NOT EXISTS shelf (
     added_at TEXT NOT NULL,
     position INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS annotations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    book_id INTEGER NOT NULL,
+    paragraph INTEGER NOT NULL,
+    start INTEGER NOT NULL,
+    end_paragraph INTEGER NOT NULL,
+    end INTEGER NOT NULL,
+    quote TEXT NOT NULL,
+    colour TEXT NOT NULL,
+    note TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS annotations_by_book ON annotations (book_id);
+CREATE TABLE IF NOT EXISTS note_files (book_id INTEGER PRIMARY KEY, path TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS feeds (url TEXT PRIMARY KEY, title TEXT NOT NULL);
 -- Shelved texts from sources other than Gutenberg; their ids are negative.
 CREATE TABLE IF NOT EXISTS remote_books (

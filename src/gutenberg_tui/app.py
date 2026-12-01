@@ -3,21 +3,17 @@
 from __future__ import annotations
 
 import sqlite3
+import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Callable
 
-from rich.segment import Segment
-from rich.style import Style
 from rich.text import Text
-from textual import on, work
-from textual.app import App, ComposeResult
+from textual import events, on, work
+from textual.app import App, ComposeResult, SuspendNotSupported
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.geometry import Size
-from textual.message import Message
 from textual.screen import ModalScreen, Screen
-from textual.scroll_view import ScrollView
-from textual.strip import Strip
 from textual.timer import Timer
 from textual.widgets import (
     Footer,
@@ -36,8 +32,11 @@ from textual.widgets import (
 from textual.widgets.option_list import Option
 from textual.worker import get_current_worker
 
-from gutenberg_tui import documents, feeds, gutenberg, net, paths, sources, text
+from gutenberg_tui import documents, editor, feeds, gutenberg, net, notes, paths, sources, text
+from gutenberg_tui.annotations import COLOURS, Annotation, Annotations, reanchor
+from gutenberg_tui.bookview import BookView
 from gutenberg_tui.catalog import Book, Catalog, connect
+from gutenberg_tui.notespanel import NotesPanel
 from gutenberg_tui.shelf import Shelf
 
 CATALOG_MAX_AGE = timedelta(days=7)
@@ -84,155 +83,6 @@ class BookList(OptionList):
         if self.highlighted is None or not self.books:
             return None
         return self.books[self.highlighted]
-
-
-class BookView(ScrollView):
-    """Renders a book's paragraphs, wrapped to the widget width."""
-
-    DEFAULT_CSS = """
-    BookView {
-        width: 1fr;
-        height: 1fr;
-        max-width: 92;
-        padding: 0 1;
-    }
-    """
-
-    class Scrolled(Message):
-        pass
-
-    def __init__(self, **kwargs) -> None:
-        super().__init__(**kwargs)
-        self.paras: list[str] = []
-        self.lines: list[tuple[int, str]] = []
-        self.needle = ""
-        self.matches: list[int] = []
-        self.match_index = -1
-        self._wrap_width = 0
-        self._pending_top: int | None = None
-
-    # -- content -----------------------------------------------------------
-
-    def set_paragraphs(self, paras: list[str], top_paragraph: int = 0) -> None:
-        self.paras = paras
-        self._pending_top = top_paragraph
-        self._rewrap()
-
-    def _rewrap(self) -> None:
-        """Wrap to the current width, keeping the top paragraph in place.
-
-        Does nothing until the widget has been laid out with a real width;
-        ``on_resize`` calls back once it has.
-        """
-        width = self._text_width()
-        if width <= 0:
-            return
-        top = self._pending_top if self._pending_top is not None else self.top_paragraph
-        self._pending_top = None
-        self._wrap_width = width
-        self.lines = text.wrap(self.paras, width)
-        self.virtual_size = Size(width, len(self.lines))
-        self.scroll_to_paragraph(top)
-        self.refresh()
-        self.post_message(self.Scrolled())
-
-    def _text_width(self) -> int:
-        # Books always scroll, so reserve room for the vertical scrollbar.
-        return self.size.width - self.styles.scrollbar_size_vertical
-
-    def on_resize(self) -> None:
-        if self.paras and self._text_width() != self._wrap_width:
-            self._rewrap()
-
-    # -- position ----------------------------------------------------------
-
-    @property
-    def top_paragraph(self) -> int:
-        if not self.lines:
-            return 0
-        y = min(int(self.scroll_offset.y), len(self.lines) - 1)
-        return self.lines[y][0]
-
-    @property
-    def percent(self) -> int:
-        if not self.lines:
-            return 0
-        span = len(self.lines) - self.size.height
-        if span <= 0:
-            return 100
-        return min(100, round(100 * self.scroll_offset.y / span))
-
-    def scroll_to_paragraph(self, index: int) -> None:
-        for y, (para, _) in enumerate(self.lines):
-            if para >= index:
-                self.scroll_to(y=y, animate=False, force=True)
-                return
-        self.scroll_end(animate=False)
-
-    def watch_scroll_y(self, old_value: float, new_value: float) -> None:
-        super().watch_scroll_y(old_value, new_value)
-        self.post_message(self.Scrolled())
-
-    # -- search ------------------------------------------------------------
-
-    def set_needle(self, needle: str) -> int:
-        self.needle = needle.strip()
-        self.matches = text.find(self.paras, self.needle)
-        self.match_index = -1
-        self.refresh()
-        if self.matches:
-            # jump to the first match at or after the current position
-            top = self.top_paragraph
-            index = next((i for i, p in enumerate(self.matches) if p >= top), 0)
-            self.goto_match(index)
-        return len(self.matches)
-
-    def goto_match(self, index: int) -> None:
-        if not self.matches:
-            return
-        self.match_index = index % len(self.matches)
-        self.scroll_to_paragraph(self.matches[self.match_index])
-        self.refresh()
-
-    def next_match(self) -> None:
-        self.goto_match(self.match_index + 1)
-
-    def previous_match(self) -> None:
-        self.goto_match(self.match_index - 1)
-
-    # -- rendering ---------------------------------------------------------
-
-    def render_line(self, y: int) -> Strip:
-        scroll_x, scroll_y = self.scroll_offset
-        index = y + int(scroll_y)
-        width = self.scrollable_content_region.width
-        base = self.rich_style
-        if index >= len(self.lines):
-            return Strip.blank(width, base)
-        para, line = self.lines[index]
-        if self.needle and para in self.matches:
-            segments = self._highlight(line, base, current=(self.matches[self.match_index] == para) if self.match_index >= 0 else False)
-        else:
-            segments = [Segment(line, base)]
-        return Strip(segments).adjust_cell_length(width, base)
-
-    def _highlight(self, line: str, base: Style, current: bool) -> list[Segment]:
-        mark = base + Style(reverse=True, bold=current)
-        needle = self.needle.lower()
-        lower = line.lower()
-        segments: list[Segment] = []
-        pos = 0
-        while True:
-            hit = lower.find(needle, pos)
-            if hit < 0:
-                break
-            if hit > pos:
-                segments.append(Segment(line[pos:hit], base))
-            segments.append(Segment(line[hit : hit + len(needle)], mark))
-            pos = hit + len(needle)
-        if pos < len(line):
-            segments.append(Segment(line[pos:], base))
-        return segments or [Segment(line, base)]
 
 
 # --------------------------------------------------------------------------
@@ -401,6 +251,56 @@ class BookActions:
             self.app.show_info(book)  # type: ignore[attr-defined]
 
 
+class SettingsScreen(ModalScreen[bool]):
+    """Where the notes are kept."""
+
+    BINDINGS = [Binding("escape", "dismiss(False)", "Cancel")]
+
+    DEFAULT_CSS = """
+    SettingsScreen { align: center middle; }
+    SettingsScreen > Vertical {
+        width: 84; max-width: 95%; height: auto; border: round $primary; background: $surface; padding: 1 2;
+    }
+    SettingsScreen OptionList { height: auto; max-height: 8; }
+    SettingsScreen .hint { color: $text-muted; }
+    """
+
+    def compose(self) -> ComposeResult:
+        app = self.app
+        assert isinstance(app, GutenbergApp)
+        self.vaults = notes.detect_vaults()
+        vault = app.notes.vault
+        with Vertical():
+            yield Label("Obsidian vault for notes (empty: keep them in the data directory)")
+            yield Input(str(vault or ""), placeholder="~/path/to/vault", id="vault")
+            if self.vaults:
+                yield Label("Found on this computer (enter to fill in):", classes="hint")
+                yield OptionList(*(Option(Text(str(path))) for path in self.vaults), id="vaults")
+            yield Label("Folder inside the vault")
+            yield Input(app.notes.folder, id="folder")
+            yield Static("enter in a field saves, esc cancels", classes="hint")
+
+    @on(OptionList.OptionSelected, "#vaults")
+    def _on_vault(self, event: OptionList.OptionSelected) -> None:
+        event.stop()
+        self.query_one("#vault", Input).value = str(self.vaults[event.option_index])
+        self.query_one("#folder", Input).focus()
+
+    @on(Input.Submitted)
+    def _on_submitted(self, event: Input.Submitted) -> None:
+        event.stop()
+        app = self.app
+        assert isinstance(app, GutenbergApp)
+        vault = self.query_one("#vault", Input).value.strip()
+        try:
+            app.notes.configure(Path(vault) if vault else None, self.query_one("#folder", Input).value)
+        except (ValueError, OSError) as exc:
+            app.notify(str(exc), severity="error")
+            return
+        app.notify(f"Notes are kept in {vault or 'the data directory'}")
+        self.dismiss(True)
+
+
 class OpenScreen(ModalScreen[str | None]):
     """Asks for an address to read."""
 
@@ -511,6 +411,7 @@ class MainScreen(BookActions, Screen):
         Binding("ctrl+o", "open_location", "Open URL/DOI", priority=True),
         Binding("o", "open_location", "Open URL/DOI", show=False),
         Binding("f", "feeds", "Feeds"),
+        Binding("comma", "app.settings", "Settings"),
         Binding("l", "language", "Wiki language"),
         Binding("b", "browse", "Browse"),
         Binding("s", "shelf", "Shelf"),
@@ -842,6 +743,15 @@ class ReaderScreen(Screen):
         Binding("slash", "search", "Search in book"),
         Binding("n", "next_match", "Next", show=False),
         Binding("N", "previous_match", "Previous", show=False),
+        Binding("v", "select", "Select"),
+        Binding("c", "comment", "Note"),
+        Binding("m", "notes", "Notes panel"),
+        Binding("e", "edit_notes", "Notes in editor"),
+        Binding("E", "edit_text", "Text in editor", show=False),
+        Binding("O", "obsidian", "Obsidian"),
+        Binding("right_square_bracket", "next_highlight", "Next highlight", show=False),
+        Binding("left_square_bracket", "previous_highlight", "Previous highlight", show=False),
+        Binding("comma", "app.settings", "Settings", show=False),
         Binding("a", "shelve", "Add to shelf"),
         Binding("i", "info", "Info"),
         Binding("r", "reload", "Download again"),
@@ -854,7 +764,8 @@ class ReaderScreen(Screen):
     ]
 
     DEFAULT_CSS = """
-    ReaderScreen #page { height: 1fr; align-horizontal: center; }
+    ReaderScreen #body { height: 1fr; }
+    ReaderScreen #page { width: 1fr; height: 1fr; align-horizontal: center; }
     ReaderScreen #search { display: none; }
     ReaderScreen #search.visible { display: block; }
     ReaderScreen LoadingIndicator { height: 1fr; }
@@ -866,12 +777,15 @@ class ReaderScreen(Screen):
         self.title = book.short_title
         self.loaded = False
         self.view = BookView(id="view")
+        self.highlights: list[Annotation] = []
 
     def compose(self) -> ComposeResult:
         yield Header()
-        with Vertical(id="page"):
-            yield LoadingIndicator(id="loading")
-            yield self.view
+        with Horizontal(id="body"):
+            with Vertical(id="page"):
+                yield LoadingIndicator(id="loading")
+                yield self.view
+            yield NotesPanel(id="panel")
         yield Input(placeholder="Search in book… (enter: find, esc: close)", id="search")
         yield Footer()
 
@@ -939,10 +853,15 @@ class ReaderScreen(Screen):
         if not self.loaded:
             self.loaded = True
             self.set_interval(2.0, self._save_position)
+        self._pull_notes()
         self._update_status()
 
     def _update_status(self) -> None:
         view = self.query_one(BookView)
+        if view.selecting:
+            what = "passage" if view.anchor else "sentence"
+            self.sub_title = f"SELECT {what} — v: anchor  enter/1-4: highlight  c: note  y: copy  esc: cancel"
+            return
         status = f"{view.percent}%"
         if view.needle:
             if view.matches:
@@ -967,6 +886,213 @@ class ReaderScreen(Screen):
     def on_unmount(self) -> None:
         self._save_position()
 
+    # -- highlights and notes ----------------------------------------------
+
+    @property
+    def panel(self) -> NotesPanel:
+        return self.query_one(NotesPanel)
+
+    def _refresh_notes(self, select: int | None = None) -> None:
+        """Show the annotations, finding their place again if the text changed."""
+        app = self.app
+        assert isinstance(app, GutenbergApp)
+        shown: list[Annotation] = []
+        lost: set[int] = set()
+        items = app.annotations.list(self.book.id)
+        for item in items:
+            placed = reanchor(self.view.paras, item)
+            if placed is None:
+                lost.add(item.id)
+                continue
+            if placed != item:
+                app.annotations.move(placed)
+            shown.append(placed)
+        self.highlights = shown
+        self.view.set_highlights(shown)
+        self.panel.set_items(app.annotations.list(self.book.id), lost, select)
+
+    def _pull_notes(self) -> None:
+        """Take over what was edited in the note file."""
+        app = self.app
+        assert isinstance(app, GutenbergApp)
+        try:
+            app.notes.pull(self.book)
+        except (OSError, UnicodeDecodeError) as exc:
+            app.notify(f"Could not read the note file: {exc}", severity="error", timeout=8)
+        self._refresh_notes()
+
+    def _change_notes(self, change: Callable[[Annotations], int | None]) -> int | None:
+        """Change the annotations and the note file with them."""
+        app = self.app
+        assert isinstance(app, GutenbergApp)
+        result = None
+        try:
+            app.notes.pull(self.book)
+        except (OSError, UnicodeDecodeError) as exc:
+            app.notify(f"Saved here, but the note file could not be read: {exc}", severity="error", timeout=8)
+            result = change(app.annotations)
+        else:
+            result = change(app.annotations)
+            try:
+                app.notes.push(self.book)
+            except (OSError, UnicodeDecodeError) as exc:
+                app.notify(f"Saved here, but the note file could not be written: {exc}", severity="error", timeout=8)
+        self._refresh_notes(select=result)
+        return result
+
+    def _annotate(self, start, end, quote: str, colour: str = COLOURS[0]) -> Annotation:
+        app = self.app
+        assert isinstance(app, GutenbergApp)
+        app.keep(self.book)
+        new = self._change_notes(lambda store: store.add(self.book.id, start, end, quote, colour))
+        return next(item for item in app.annotations.list(self.book.id) if item.id == new)
+
+    @on(BookView.SelectionChanged)
+    def _on_selection(self) -> None:
+        self._update_status()
+
+    @on(BookView.Marked)
+    def _on_marked(self, event: BookView.Marked) -> None:
+        if event.action == "copy":
+            self.app.copy_to_clipboard(event.quote)
+            self.notify(f"Copied {len(event.quote):,} characters")
+            return
+        item = self._annotate(event.start, event.end, event.quote, event.colour)
+        if event.action == "note":
+            self.panel.edit(item)
+
+    @on(NotesPanel.Jump)
+    def _on_jump(self, event: NotesPanel.Jump) -> None:
+        item = reanchor(self.view.paras, event.item)
+        if item is None:
+            self.notify("This passage is no longer in the text", severity="warning")
+        else:
+            self.view.scroll_to_position((item.paragraph, item.start))
+
+    @on(NotesPanel.NoteChanged)
+    def _on_note_changed(self, event: NotesPanel.NoteChanged) -> None:
+        self._save_note(event.item, event.note)
+
+    def _save_note(self, item: Annotation, note: str) -> None:
+        def change(store: Annotations) -> int | None:
+            if not notes.clean_note(note) and not item.quote:
+                store.remove(item.id)  # an empty note about a paragraph is nothing
+                return None
+            store.set_note(item.id, notes.clean_note(note))
+            return item.id
+
+        self._change_notes(change)
+
+    @on(NotesPanel.DeleteRequested)
+    def _on_delete(self, event: NotesPanel.DeleteRequested) -> None:
+        if isinstance(event, NotesPanel.RecolourRequested):
+            return
+        self._change_notes(lambda store: store.remove(event.item.id))
+
+    @on(NotesPanel.RecolourRequested)
+    def _on_recolour(self, event: NotesPanel.RecolourRequested) -> None:
+        item = event.item
+        following = COLOURS[(COLOURS.index(item.colour) + 1) % len(COLOURS)] if item.colour in COLOURS else COLOURS[0]
+        self._change_notes(lambda store: store.set_colour(item.id, following))
+
+    @on(NotesPanel.Left)
+    def _on_left(self) -> None:
+        self.view.focus()
+
+    def action_select(self) -> None:
+        if self.loaded:
+            self.view.focus()
+            self.view.start_selecting()
+
+    def action_comment(self) -> None:
+        """Write a note about the paragraph at the top of the page."""
+        if self.loaded and self.view.paras:
+            top = (self.view.top_paragraph, 0)
+            self.panel.edit(self._annotate(top, top, ""))
+
+    def action_notes(self) -> None:
+        if not self.panel.shown:
+            self.panel.show()
+        elif self.panel.has_focus_within:
+            self.panel.hide()
+            self.view.focus()
+        else:
+            self.panel.show()
+
+    def _step_highlight(self, step: int) -> None:
+        marks = sorted((item.paragraph, item.start) for item in self.highlights)
+        if not marks or not self.view.lines:
+            self.notify("No highlights or notes yet")
+            return
+        # jumps leave three lines of context above the passage
+        here = int(self.view.scroll_offset.y) + 3
+        places = [(self.view._line_of(mark), mark) for mark in marks]
+        if step > 0:
+            target = next((mark for y, mark in places if y > here), None)
+        else:
+            target = next((mark for y, mark in reversed(places) if y < here), None)
+        if target:
+            self.view.scroll_to_position(target)
+
+    def action_next_highlight(self) -> None:
+        self._step_highlight(1)
+
+    def action_previous_highlight(self) -> None:
+        self._step_highlight(-1)
+
+    def _note_file(self) -> Path | None:
+        app = self.app
+        assert isinstance(app, GutenbergApp)
+        try:
+            app.notes.pull(self.book)
+            path = app.notes.push(self.book, create=True)
+        except (OSError, UnicodeDecodeError) as exc:
+            app.notify(f"Could not write the note file: {exc}", severity="error", timeout=8)
+            return None
+        app.keep(self.book)
+        return path
+
+    def action_edit_notes(self) -> None:
+        if not self.loaded:
+            return
+        path = self._note_file()
+        if path:
+            self.app.edit_file(path)  # type: ignore[attr-defined]
+            self._pull_notes()
+
+    def action_edit_text(self) -> None:
+        if not self.loaded:
+            return
+        path = paths.book_path(self.book.id)
+        top = self.view.top_paragraph
+        raw = gutenberg.read_book(path)
+        line = editor.line_of_paragraph(raw, self.view.paras[top], top / len(self.view.paras)) if self.view.paras else 1
+        self.app.edit_file(path, line, readonly=True)  # type: ignore[attr-defined]
+
+    def action_obsidian(self) -> None:
+        app = self.app
+        assert isinstance(app, GutenbergApp)
+        if not self.loaded:
+            return
+        if app.notes.vault is None:
+            app.notify("Choose an Obsidian vault first, then press O again")
+            app.action_settings()
+            return
+        path = self._note_file()
+        if path:
+            try:
+                notes.open_url(notes.obsidian_url(path))
+            except (OSError, subprocess.SubprocessError) as exc:
+                app.notify(f"Could not open Obsidian: {exc}", severity="error", timeout=8)
+
+    def on_screen_resume(self) -> None:
+        if self.loaded:
+            self._pull_notes()
+
+    def app_focused(self) -> None:
+        if self.loaded and not self.panel.editing:
+            self._pull_notes()  # perhaps edited in Obsidian meanwhile
+
     # -- actions -----------------------------------------------------------
 
     def action_back(self) -> None:
@@ -974,6 +1100,9 @@ class ReaderScreen(Screen):
         if search.has_focus:
             self._hide_search()
         else:
+            unsaved = self.panel.unsaved()
+            if unsaved:
+                self._save_note(*unsaved)
             self.app.pop_screen()
 
     def action_reload(self) -> None:
@@ -1042,13 +1171,16 @@ class GutenbergApp(App[None]):
     TITLE = "Gutenberg"
     BINDINGS = [Binding("ctrl+q", "quit", "Quit", show=False, priority=True)]
 
-    def __init__(self, db_path: Path | None = None) -> None:
+    def __init__(self, db_path: Path | None = None, location: str | None = None) -> None:
         super().__init__()
         self.db_path = db_path or paths.db_path()
         self.conn: sqlite3.Connection = connect(self.db_path)
         self.catalog = Catalog(self.conn)
         self.shelf = Shelf(self.conn)
         self.feeds = feeds.Feeds(self.conn)
+        self.annotations = Annotations(self.conn)
+        self.notes = notes.Notes(self.conn, self.annotations)
+        self.location = location
 
     def on_mount(self) -> None:
         self.push_screen(MainScreen())
@@ -1058,6 +1190,8 @@ class GutenbergApp(App[None]):
             updated = self.catalog.updated_at()
             if updated is None or datetime.now(UTC) - updated > CATALOG_MAX_AGE:
                 self.background_refresh()
+        if self.location:
+            self.open_location(self.location)
 
     def _after_catalog(self, ok: bool | None) -> None:
         main = self.screen
@@ -1136,6 +1270,34 @@ class GutenbergApp(App[None]):
 
     def show_info(self, book: Book) -> None:
         self.push_screen(InfoScreen(book, self.shelf.contains(book.id)))
+
+    @on(events.AppFocus)
+    def _regained_focus(self) -> None:
+        if isinstance(self.screen, ReaderScreen):
+            self.screen.app_focused()
+
+    def action_settings(self) -> None:
+        self.push_screen(SettingsScreen())
+
+    def edit_file(self, path: Path, line: int | None = None, readonly: bool = False) -> None:
+        """Open a file in the editor and wait, or in the Neovim around us."""
+        parent = editor.parent_command(path)
+        try:
+            if parent:
+                subprocess.run(parent, check=True, capture_output=True, timeout=10)
+                return
+            with self.suspend():
+                editor.run(editor.command(path, line, readonly))
+        except SuspendNotSupported:
+            self.notify(f"The editor cannot be opened from here; the file is {path}", severity="warning", timeout=8)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            self.notify(f"Could not open the editor: {exc}", severity="error", timeout=8)
+
+    def keep(self, book: Book) -> None:
+        """Shelve a book that has notes, without further ado."""
+        if book.source != sources.GUTENBERG:
+            self.catalog.save_remote(book)
+        self.shelf.add(book.id)
 
     def add_to_shelf(self, book: Book) -> None:
         if book.source != sources.GUTENBERG:

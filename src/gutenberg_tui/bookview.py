@@ -1,0 +1,439 @@
+"""The widget that shows a text: wrapping, search, highlights and selection."""
+
+from __future__ import annotations
+
+import re
+from bisect import bisect_left, bisect_right
+
+from rich.cells import cell_len
+from rich.segment import Segment
+from rich.style import Style
+from textual import events
+from textual.geometry import Size
+from textual.message import Message
+from textual.scroll_view import ScrollView
+from textual.strip import Strip
+
+from gutenberg_tui import text
+from gutenberg_tui.annotations import COLOURS, Annotation, Position, span_text
+
+# Black on a pastel reads well on dark and light terminals alike.
+HIGHLIGHT_STYLES = {
+    "yellow": Style(color="black", bgcolor="#f2d86b"),
+    "green": Style(color="black", bgcolor="#9bd68a"),
+    "blue": Style(color="black", bgcolor="#8fc4ee"),
+    "pink": Style(color="black", bgcolor="#f0a6c8"),
+}
+_SENTENCE_END = re.compile(r"[.!?]+[\"'”’)\]»]*(?=\s)")
+
+
+class BookView(ScrollView):
+    """Renders a book's paragraphs, wrapped to the widget width."""
+
+    can_focus = True
+
+    DEFAULT_CSS = """
+    BookView {
+        width: 1fr;
+        height: 1fr;
+        max-width: 92;
+        padding: 0 1;
+    }
+    """
+
+    class Scrolled(Message):
+        pass
+
+    class SelectionChanged(Message):
+        """Selecting started, changed or ended."""
+
+    class Marked(Message):
+        """The user wants to do something with a passage."""
+
+        def __init__(self, action: str, start: Position, end: Position, quote: str, colour: str = COLOURS[0]) -> None:
+            super().__init__()
+            self.action = action  # "highlight", "note" or "copy"
+            self.start = start
+            self.end = end
+            self.quote = quote
+            self.colour = colour
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.paras: list[str] = []
+        self.lines: list[tuple[int, str]] = []
+        self.starts: list[int] = []  # offset of each line's text in its paragraph
+        self.needle = ""
+        self.matches: list[int] = []
+        self.match_index = -1
+        self.cursor: Position | None = None  # start of a word; None: not selecting
+        self.anchor: Position | None = None  # where the selection began
+        self._highlights: dict[int, list[tuple[int, int, Style]]] = {}
+        self._mouse_from: Position | None = None
+        self._dragged = False
+        self._wrap_width = 0
+        self._pending_top: int | None = None
+
+    # -- content -----------------------------------------------------------
+
+    def set_paragraphs(self, paras: list[str], top_paragraph: int = 0) -> None:
+        self.paras = paras
+        self.cursor = self.anchor = self._mouse_from = None
+        self._pending_top = top_paragraph
+        self._rewrap()
+
+    def _rewrap(self) -> None:
+        """Wrap to the current width, keeping the top paragraph in place.
+
+        Does nothing until the widget has been laid out with a real width;
+        ``on_resize`` calls back once it has.
+        """
+        width = self._text_width()
+        if width <= 0:
+            return
+        top = self._pending_top if self._pending_top is not None else self.top_paragraph
+        self._pending_top = None
+        self._wrap_width = width
+        self.lines = text.wrap(self.paras, width)
+        self.starts = text.line_starts(self.paras, self.lines)
+        self.virtual_size = Size(width, len(self.lines))
+        self.scroll_to_paragraph(top)
+        self.refresh()
+        self.post_message(self.Scrolled())
+
+    def _text_width(self) -> int:
+        # Books always scroll, so reserve room for the vertical scrollbar.
+        return self.size.width - self.styles.scrollbar_size_vertical
+
+    def on_resize(self) -> None:
+        if self.paras and self._text_width() != self._wrap_width:
+            self._rewrap()
+
+    # -- position ----------------------------------------------------------
+
+    @property
+    def top_paragraph(self) -> int:
+        if not self.lines:
+            return 0
+        y = min(int(self.scroll_offset.y), len(self.lines) - 1)
+        return self.lines[y][0]
+
+    @property
+    def percent(self) -> int:
+        if not self.lines:
+            return 0
+        span = len(self.lines) - self.size.height
+        if span <= 0:
+            return 100
+        return min(100, round(100 * self.scroll_offset.y / span))
+
+    def scroll_to_paragraph(self, index: int) -> None:
+        y = bisect_left(self.lines, index, key=lambda line: line[0])
+        if y < len(self.lines):
+            self.scroll_to(y=y, animate=False, force=True)
+        else:
+            self.scroll_end(animate=False)
+
+    def scroll_to_position(self, position: Position) -> None:
+        """Bring a position into view, with some context above it."""
+        if self.lines:
+            self.scroll_to(y=max(0, self._line_of(position) - 3), animate=False, force=True)
+
+    def watch_scroll_y(self, old_value: float, new_value: float) -> None:
+        super().watch_scroll_y(old_value, new_value)
+        self.post_message(self.Scrolled())
+
+    def _line_of(self, position: Position) -> int:
+        """The index of the line that shows a position."""
+        keys = [(para, start) for (para, _), start in zip(self.lines, self.starts)]
+        y = max(0, bisect_right(keys, position) - 1)
+        while y > 0 and not self.lines[y][1].strip() and self.lines[y - 1][0] == self.lines[y][0]:
+            y -= 1  # not the blank line after a paragraph
+        return y
+
+    def _position_at(self, y: int, column: int) -> Position | None:
+        """The position shown at a terminal column of line ``y``."""
+        if not 0 <= y < len(self.lines):
+            return None
+        para, line = self.lines[y]
+        index, cells = 0, 0
+        for index, char in enumerate(line):
+            cells += cell_len(char)
+            if cells > column:
+                break
+        else:
+            index = len(line)
+        indent = len(line) - len(line.lstrip())
+        return para, self.starts[y] + max(0, index - indent)
+
+    # -- search ------------------------------------------------------------
+
+    def set_needle(self, needle: str) -> int:
+        self.needle = needle.strip()
+        self.matches = text.find(self.paras, self.needle)
+        self.match_index = -1
+        self.refresh()
+        if self.matches:
+            # jump to the first match at or after the current position
+            top = self.top_paragraph
+            index = next((i for i, p in enumerate(self.matches) if p >= top), 0)
+            self.goto_match(index)
+        return len(self.matches)
+
+    def goto_match(self, index: int) -> None:
+        if not self.matches:
+            return
+        self.match_index = index % len(self.matches)
+        self.scroll_to_paragraph(self.matches[self.match_index])
+        self.refresh()
+
+    def next_match(self) -> None:
+        self.goto_match(self.match_index + 1)
+
+    def previous_match(self) -> None:
+        self.goto_match(self.match_index - 1)
+
+    # -- highlights --------------------------------------------------------
+
+    def set_highlights(self, items: list[Annotation]) -> None:
+        self._highlights = {}
+        for item in items:
+            if not item.quote:
+                continue
+            style = HIGHLIGHT_STYLES.get(item.colour, HIGHLIGHT_STYLES[COLOURS[0]])
+            if item.note:
+                style += Style(underline=True)
+            for para in range(item.paragraph, min(item.end_paragraph, len(self.paras) - 1) + 1):
+                start = item.start if para == item.paragraph else 0
+                end = item.end if para == item.end_paragraph else len(self.paras[para])
+                self._highlights.setdefault(para, []).append((start, end, style))
+        self.refresh()
+
+    # -- selection ---------------------------------------------------------
+
+    @property
+    def selecting(self) -> bool:
+        return self.cursor is not None
+
+    @property
+    def selection(self) -> tuple[Position, Position] | None:
+        """The selected range; without an anchor, the sentence at the cursor."""
+        if self.cursor is None:
+            return None
+        if self.anchor is None:
+            return self._sentence(self.cursor)
+        first, last = sorted((self.anchor, self.cursor))
+        return first, (last[0], self._word_end(last))
+
+    def start_selecting(self) -> None:
+        y = int(self.scroll_offset.y)
+        while y < len(self.lines) and not self.lines[y][1].strip():
+            y += 1
+        if y >= len(self.lines):
+            return
+        self.anchor = None
+        self._set_cursor((self.lines[y][0], self.starts[y]))
+
+    def stop_selecting(self) -> None:
+        self.cursor = self.anchor = self._mouse_from = None
+        self.refresh()
+        self.post_message(self.SelectionChanged())
+
+    def _set_cursor(self, position: Position, scroll: bool = True) -> None:
+        self.cursor = self._word_start(position)
+        if scroll:
+            y, top, height = self._line_of(self.cursor), int(self.scroll_offset.y), self.size.height
+            if y < top:
+                self.scroll_to(y=y, animate=False, force=True)
+            elif y >= top + height:
+                self.scroll_to(y=y - height + 1, animate=False, force=True)
+        self.refresh()
+        self.post_message(self.SelectionChanged())
+
+    def _words(self, para: int) -> list[tuple[int, int]]:
+        return [match.span() for match in re.finditer(r"\S+", self.paras[para])]
+
+    def _word_start(self, position: Position) -> Position:
+        para, offset = position
+        words = self._words(para)
+        index = bisect_right([start for start, _ in words], offset) - 1
+        return para, words[max(index, 0)][0] if words else 0
+
+    def _word_end(self, position: Position) -> int:
+        para, offset = position
+        match = re.compile(r"\S*").match(self.paras[para], offset)
+        return match.end() if match else offset
+
+    def _sentence(self, position: Position) -> tuple[Position, Position]:
+        para, offset = position
+        content = self.paras[para]
+        ends = [match.end() for match in _SENTENCE_END.finditer(content)] + [len(content)]
+        index = bisect_right(ends, offset)
+        start = ends[index - 1] if index else 0
+        start += len(content[start:]) - len(content[start:].lstrip())
+        return (para, start), (para, len(content[: ends[min(index, len(ends) - 1)]].rstrip()))
+
+    def _move_word(self, step: int) -> None:
+        assert self.cursor is not None
+        para, offset = self.cursor
+        words = [start for start, _ in self._words(para)]
+        index = bisect_right(words, offset) - 1 + step
+        while not 0 <= index < len(words):
+            para += 1 if step > 0 else -1
+            if not 0 <= para < len(self.paras):
+                return
+            words = [start for start, _ in self._words(para)]
+            index = 0 if step > 0 else len(words) - 1
+        self._set_cursor((para, words[index]))
+
+    def _move_line(self, step: int) -> None:
+        assert self.cursor is not None
+        y = self._line_of(self.cursor)
+        column = self.cursor[1] - self.starts[y]
+        y += step
+        while 0 <= y < len(self.lines) and not self.lines[y][1].strip():
+            y += step
+        if 0 <= y < len(self.lines):
+            para, line = self.lines[y]
+            self._set_cursor((para, self.starts[y] + min(column, max(len(line.strip()) - 1, 0))))
+
+    def _move_paragraph(self, step: int) -> None:
+        assert self.cursor is not None
+        para = self.cursor[0] + step
+        if 0 <= para < len(self.paras):
+            self._set_cursor((para, 0))
+
+    def on_key(self, event: events.Key) -> None:
+        if not self.selecting:
+            return
+        assert self.cursor is not None
+        key = event.key
+        if key in ("escape", "q"):
+            self.stop_selecting()
+        elif key in ("h", "left"):
+            self._move_word(-1)
+        elif key in ("l", "right", "w"):
+            self._move_word(1)
+        elif key in ("j", "down"):
+            self._move_line(1)
+        elif key in ("k", "up"):
+            self._move_line(-1)
+        elif key in ("left_curly_bracket", "right_curly_bracket"):
+            self._move_paragraph(1 if key.startswith("right") else -1)
+        elif key in ("v", "space"):
+            self.anchor = None if self.anchor else self.cursor
+            self.refresh()
+            self.post_message(self.SelectionChanged())
+        elif key == "V":
+            para = self.cursor[0]
+            words = self._words(para)
+            if words:
+                self.anchor = (para, words[0][0])
+                self._set_cursor((para, words[-1][0]), scroll=False)
+        elif key == "o":
+            if self.anchor:
+                self.anchor, cursor = self.cursor, self.anchor
+                self._set_cursor(cursor)
+        elif key == "enter":
+            self._mark("highlight")
+        elif key in ("1", "2", "3", "4"):
+            self._mark("highlight", COLOURS[int(key) - 1])
+        elif key == "c":
+            self._mark("note")
+        elif key == "y":
+            self._mark("copy")
+        elif key in ("tab", "shift+tab") or key.startswith("ctrl+"):
+            return
+        event.stop()
+        event.prevent_default()
+
+    def _mark(self, action: str, colour: str = COLOURS[0]) -> None:
+        selection = self.selection
+        assert selection is not None
+        quote = span_text(self.paras, *selection)
+        self.stop_selecting()
+        if quote.strip():
+            self.post_message(self.Marked(action, *selection, quote, colour))
+
+    # -- mouse -------------------------------------------------------------
+
+    def _mouse_position(self, event: events.MouseEvent) -> Position | None:
+        offset = event.get_content_offset(self)
+        if offset is None:
+            return None
+        return self._position_at(offset.y + int(self.scroll_offset.y), offset.x)
+
+    def on_mouse_down(self, event: events.MouseDown) -> None:
+        if event.button != 1:
+            return
+        self._mouse_from = self._mouse_position(event)
+        self._dragged = False
+        if self._mouse_from:
+            self.capture_mouse()
+
+    def on_mouse_move(self, event: events.MouseMove) -> None:
+        if self._mouse_from is None:
+            return
+        position = self._mouse_position(event)
+        if position is None or (not self._dragged and position == self._mouse_from):
+            return
+        self._dragged = True
+        self.anchor = self._word_start(self._mouse_from)
+        self._set_cursor(position)
+
+    def on_mouse_up(self, event: events.MouseUp) -> None:
+        if self._mouse_from is not None:
+            self.release_mouse()
+            self._mouse_from = None
+            if not self._dragged and self.selecting:  # a plain click cancels
+                self.stop_selecting()
+
+    # -- rendering ---------------------------------------------------------
+
+    def render_line(self, y: int) -> Strip:
+        _, scroll_y = self.scroll_offset
+        index = y + int(scroll_y)
+        width = self.scrollable_content_region.width
+        base = self.rich_style
+        if index >= len(self.lines):
+            return Strip.blank(width, base)
+        return Strip(self._segments(index, base)).adjust_cell_length(width, base)
+
+    def _segments(self, index: int, base: Style) -> list[Segment]:
+        para, line = self.lines[index]
+        indent = len(line) - len(line.lstrip())
+        shift = indent - self.starts[index]  # paragraph offset -> index in the line
+        layers: list[tuple[int, int, Style]] = [
+            (start + shift, end + shift, style) for start, end, style in self._highlights.get(para, ())
+        ]
+        if self.needle and para in self.matches:
+            current = self.match_index >= 0 and self.matches[self.match_index] == para
+            mark = Style(reverse=True, bold=current)
+            needle, lower = self.needle.lower(), line.lower()
+            hit = lower.find(needle)
+            while hit >= 0:
+                layers.append((hit, hit + len(needle), mark))
+                hit = lower.find(needle, hit + len(needle))
+        selection = self.selection
+        if selection and self.cursor:
+            (first, a), (last, b) = selection
+            if first <= para <= last:
+                start = a + shift if para == first else 0
+                end = b + shift if para == last else len(line)
+                style = Style(reverse=True) if self.anchor else Style(underline=True)
+                layers.append((start, end, style))
+            if para == self.cursor[0]:
+                layers.append((self.cursor[1] + shift, self._word_end(self.cursor) + shift, Style(reverse=True, bold=True)))
+        layers = [(max(a, indent), min(b, len(line)), style) for a, b, style in layers]
+        layers = [layer for layer in layers if layer[0] < layer[1]]
+        if not layers:
+            return [Segment(line, base)]
+        cuts = sorted({0, len(line), *(a for a, _, _ in layers), *(b for _, b, _ in layers)})
+        segments = []
+        for a, b in zip(cuts, cuts[1:]):
+            style = base
+            for start, end, layer in layers:
+                if start <= a and b <= end:
+                    style += layer
+            segments.append(Segment(line[a:b], style))
+        return segments
