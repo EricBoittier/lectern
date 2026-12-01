@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import os
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
 import httpx
 
 USER_AGENT = "terminal-text-reader/1.0"
+MAX_DOCUMENT = 60_000_000
 TIMEOUT = httpx.Timeout(60.0, connect=10.0)
 
 Progress = Callable[[int, int | None], None]
@@ -17,6 +19,18 @@ Progress = Callable[[int, int | None], None]
 
 class BookNotAvailable(Exception):
     """There is no readable plain-text edition."""
+
+
+class TooLarge(Exception):
+    """A document exceeds the size limit."""
+
+
+@dataclass(frozen=True)
+class Document:
+    data: bytes
+    content_type: str  # without parameters
+    charset: str
+    url: str  # after redirects
 
 
 class Cancelled(Exception):
@@ -71,9 +85,19 @@ def write_atomic(dest: Path, data: bytes) -> Path:
 
 def get_bytes(url: str, progress: Progress | None = None, http: httpx.Client | None = None) -> bytes:
     """GET a URL. Raises ``httpx.HTTPError`` on any failure."""
+    return get_document(url, progress, http, max_bytes=None).data
+
+
+def get_document(
+    url: str,
+    progress: Progress | None = None,
+    http: httpx.Client | None = None,
+    max_bytes: int | None = MAX_DOCUMENT,
+) -> Document:
+    """GET a URL with its content type. Raises ``httpx.HTTPError`` or ``TooLarge``."""
     if http is None:
         with client() as http:
-            return get_bytes(url, progress, http)
+            return get_document(url, progress, http, max_bytes)
     with http.stream("GET", url) as response:
         response.raise_for_status()
         length = response.headers.get("Content-Length")
@@ -83,6 +107,9 @@ def get_bytes(url: str, progress: Progress | None = None, http: httpx.Client | N
         chunks = bytearray()
         for chunk in response.iter_bytes(65536):
             chunks += chunk
+            if max_bytes is not None and len(chunks) > max_bytes:
+                raise TooLarge(f"the document is larger than {max_bytes // 1_000_000} MB")
             if progress:
                 progress(len(chunks), total)
-    return bytes(chunks)
+    kind = response.headers.get("Content-Type", "").partition(";")[0].strip().lower()
+    return Document(bytes(chunks), kind, response.charset_encoding or "", str(response.url))

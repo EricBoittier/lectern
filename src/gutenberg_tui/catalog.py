@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS shelf (
     added_at TEXT NOT NULL,
     position INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS feeds (url TEXT PRIMARY KEY, title TEXT NOT NULL);
 -- Shelved texts from sources other than Gutenberg; their ids are negative.
 CREATE TABLE IF NOT EXISTS remote_books (
     id INTEGER PRIMARY KEY,
@@ -44,6 +45,14 @@ CREATE TABLE IF NOT EXISTS remote_books (
     key TEXT NOT NULL
 );
 """
+
+
+_URLS = {
+    "standard": "https://standardebooks.org/ebooks/",
+    "arxiv": "https://arxiv.org/abs/",
+    "epmc": "https://europepmc.org/article/PMC/",
+    "hn": "https://news.ycombinator.com/item?id=",
+}
 
 
 @dataclass(frozen=True)
@@ -68,6 +77,12 @@ class Book:
             return f"https://www.gutenberg.org/ebooks/{self.id}"
         if self.source == "archive":
             return f"https://archive.org/details/{quote(self.key)}"
+        if self.source in _URLS:
+            return _URLS[self.source] + quote(self.key)
+        if self.source == "openalex":
+            return f"https://doi.org/{quote(self.key)}" if self.key.startswith("10.") else f"https://openalex.org/{quote(self.key)}"
+        if self.source == "web":
+            return self.key
         language, _, title = self.key.partition(":")
         return f"https://{language}.{self.source}.org/wiki/{quote(title.replace(' ', '_'))}"
 

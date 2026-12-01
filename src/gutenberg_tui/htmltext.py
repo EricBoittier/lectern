@@ -12,23 +12,27 @@ from html.parser import HTMLParser
 from urllib.parse import unquote
 
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
-SKIP_TAGS = {"style", "script", "noscript", "figure", "audio", "video"}
+SKIP_TAGS = {
+    "audio", "button", "canvas", "figure", "form", "iframe", "nav", "noscript", "object", "script",
+    "select", "style", "svg", "template", "textarea", "title", "video",
+}
 SKIP_CLASSES = {
-    "ambox", "catlinks", "hatnote", "infobox", "metadata", "mw-editsection", "mw-empty-elt",
+    "ambox", "catlinks", "hatnote", "infobox", "ltx_note_mark", "ltx_tag_note", "metadata", "mw-editsection", "mw-empty-elt",
     "mw-references-wrap", "navbox", "navigation-not-searchable", "noprint", "reference",
     "references", "reflist", "shortdescription", "sidebar", "sistersitebox", "thumb", "toc",
     "ws-noexport", "ws-pagenum", "pagenum",
 }
 BLOCKS = {
-    "address", "article", "aside", "blockquote", "center", "dd", "div", "dl", "dt", "footer",
+    "address", "article", "aside", "blockquote", "center", "dd", "div", "dl", "dt", "figcaption", "figure", "footer",
     "header", "hr", "main", "ol", "p", "section", "table", "ul",
 }
 HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
 
 
 class _Converter(HTMLParser):
-    def __init__(self) -> None:
+    def __init__(self, figures: bool) -> None:
         super().__init__(convert_charrefs=True)
+        self.skip_tags = SKIP_TAGS - {"figure"} if figures else SKIP_TAGS
         self.blocks: list[tuple[bool, str]] = []  # (keep lines, text)
         self.links: list[str] = []
         self.buf: list[str] = []
@@ -83,7 +87,7 @@ class _Converter(HTMLParser):
         classes = set((attr.get("class") or "").split())
         style = re.sub(r"\s+", "", attr.get("style") or "").lower()
         hidden = "display:none" in style and not any(c.startswith("mwe-math") for c in classes)
-        if tag in SKIP_TAGS or classes & SKIP_CLASSES or hidden:
+        if tag in self.skip_tags or classes & SKIP_CLASSES or hidden:
             if tag not in VOID:
                 self.skip.append(tag)
             return
@@ -199,9 +203,12 @@ def _clean_math(tex: str) -> str:
     return match.group(1).strip() if match else tex
 
 
-def convert(html: str) -> tuple[str, list[str]]:
-    """Return the plain text and the link targets, in document order."""
-    converter = _Converter()
+def convert(html: str, figures: bool = False) -> tuple[str, list[str]]:
+    """Return the plain text and the link targets, in document order.
+
+    With ``figures``, figure captions are kept.
+    """
+    converter = _Converter(figures)
     converter.feed(html)
     return converter.result(), converter.links
 

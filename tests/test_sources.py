@@ -1,7 +1,7 @@
 import httpx
 import pytest
 
-from gutenberg_tui import net, sources
+from gutenberg_tui import net, remote, sources
 from gutenberg_tui.catalog import Book, Catalog
 from gutenberg_tui.shelf import Shelf
 
@@ -9,7 +9,7 @@ from gutenberg_tui.shelf import Shelf
 @pytest.fixture
 def serve(monkeypatch):
     monkeypatch.setattr(sources, "SECTION_PAUSE", 0)
-    monkeypatch.setattr(sources, "_wait", lambda seconds, tick: tick())
+    monkeypatch.setattr(remote, "wait", lambda seconds, tick: tick())
 
     def install(handler):
         monkeypatch.setattr(
@@ -56,7 +56,7 @@ def test_wikisource_collects_chapters(serve, tmp_path):
         "Work/One": "<p>First.</p>",
         "Work/Two": "<p>Second.</p>",
     }))
-    book = sources._remote_book("wikisource", "en:Work", "Work")
+    book = sources.make_book("wikisource", "en:Work", "Work")
     seen = []
     content = sources.fetch(book, tmp_path / "w.txt", lambda d, t: seen.append((d, t))).read_text()
     assert content.index("Intro") < content.index("First.") < content.index("Second.")
@@ -66,14 +66,14 @@ def test_wikisource_collects_chapters(serve, tmp_path):
 def test_missing_wiki_page(serve, tmp_path):
     serve(wiki_handler({}))
     with pytest.raises(net.BookNotAvailable):
-        sources.fetch(sources._remote_book("wikipedia", "en:No", "No"), tmp_path / "n.txt")
+        sources.fetch(sources.make_book("wikipedia", "en:No", "No"), tmp_path / "n.txt")
 
 
 def test_rate_limit_is_waited_out(serve, tmp_path):
     answers = [httpx.Response(429, headers={"Retry-After": "7"})]
     page = wiki_handler({"T": "<p>ok</p>"})
     serve(lambda request: answers.pop() if answers else page(request))
-    path = sources.fetch(sources._remote_book("wikipedia", "en:T", "T"), tmp_path / "t.txt")
+    path = sources.fetch(sources.make_book("wikipedia", "en:T", "T"), tmp_path / "t.txt")
     assert "ok" in path.read_text()
 
 
@@ -91,7 +91,7 @@ def test_download_can_be_cancelled(serve, tmp_path):
         raise net.Cancelled
 
     with pytest.raises(net.Cancelled):
-        sources.fetch(sources._remote_book("wikisource", "en:W", "W"), tmp_path / "w.txt", cancel)
+        sources.fetch(sources.make_book("wikisource", "en:W", "W"), tmp_path / "w.txt", cancel)
     assert list(tmp_path.iterdir()) == []
 
 
@@ -120,13 +120,13 @@ def test_archive_fetch(serve, tmp_path):
         return httpx.Response(200, content="many  flor- \nists grow".encode())
 
     serve(handler)
-    path = sources.fetch(sources._remote_book("archive", "x", "X"), tmp_path / "x.txt")
+    path = sources.fetch(sources.make_book("archive", "x", "X"), tmp_path / "x.txt")
     assert path.read_text() == "many florists grow"
 
 
 def test_remote_book_on_shelf_survives_catalogue_refresh(catalog, csv_path):
     shelf = Shelf(catalog.conn)
-    book = sources._remote_book("archive", "x", "X", authors="Y")
+    book = sources.make_book("archive", "x", "X", authors="Y")
     catalog.save_remote(book)
     assert shelf.add(book.id) and shelf.add(84)
     Catalog(catalog.conn).import_csv(csv_path)

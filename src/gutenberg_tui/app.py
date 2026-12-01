@@ -36,7 +36,7 @@ from textual.widgets import (
 from textual.widgets.option_list import Option
 from textual.worker import get_current_worker
 
-from gutenberg_tui import gutenberg, net, paths, sources, text
+from gutenberg_tui import documents, feeds, gutenberg, net, paths, sources, text
 from gutenberg_tui.catalog import Book, Catalog, connect
 from gutenberg_tui.shelf import Shelf
 
@@ -67,7 +67,7 @@ class BookList(OptionList):
             prompt = Text(book.short_title)
             if book.authors:
                 prompt.append(f" — {book.authors}", style="dim")
-            elif book.source in sources.WIKIS and book.subjects:
+            if book.source in (*sources.WIKIS, "hn", "openalex") and book.subjects:
                 prompt.append(f" — {book.subjects}", style="dim")
             if show_source and book.source != sources.GUTENBERG:
                 prompt.append(f"  {sources.NAMES.get(book.source, book.source)}", style="cyan")
@@ -273,7 +273,7 @@ class InfoScreen(ModalScreen[None]):
             ("On shelf", "yes" if self.on_shelf else "no"),
         ]
         with VerticalScroll():
-            yield Static(b.title, classes="title")
+            yield Static(b.title, classes="title", markup=False)
             for name, value in rows:
                 yield Static(Text.assemble((f"{name}: ", "bold"), value))
             yield Static("esc to close", classes="hint")
@@ -401,6 +401,105 @@ class BookActions:
             self.app.show_info(book)  # type: ignore[attr-defined]
 
 
+class OpenScreen(ModalScreen[str | None]):
+    """Asks for an address to read."""
+
+    BINDINGS = [Binding("escape", "dismiss(None)", "Cancel")]
+
+    DEFAULT_CSS = """
+    OpenScreen { align: center middle; }
+    OpenScreen > Vertical {
+        width: 80; max-width: 95%; height: auto; border: round $primary; background: $surface; padding: 1 2;
+    }
+    """
+
+    def __init__(self, prompt: str) -> None:
+        super().__init__()
+        self.prompt = prompt
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Label(self.prompt)
+            yield Input(placeholder="https://…", id="address")
+
+    @on(Input.Submitted)
+    def _on_submitted(self, event: Input.Submitted) -> None:
+        event.stop()
+        self.dismiss(event.value.strip() or None)
+
+
+class FeedsScreen(Screen):
+    """Manages feed subscriptions."""
+
+    TITLE = "Feeds"
+
+    BINDINGS = [
+        Binding("escape,q", "app.pop_screen", "Back"),
+        Binding("a", "add", "Add feed"),
+        Binding("d", "delete", "Unsubscribe"),
+    ]
+
+    DEFAULT_CSS = """
+    FeedsScreen OptionList { height: 1fr; margin: 0 1; text-wrap: nowrap; text-overflow: ellipsis; }
+    """
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield OptionList(id="feeds")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.reload()
+        self.query_one(OptionList).focus()
+
+    def reload(self) -> None:
+        app = self.app
+        assert isinstance(app, GutenbergApp)
+        self.feeds = app.feeds.list()
+        options = self.query_one(OptionList)
+        options.clear_options()
+        options.add_options([Option(Text.assemble(f.title, (f"  {f.url}", "dim"))) for f in self.feeds])
+        if self.feeds:
+            options.highlighted = 0
+        self.sub_title = f"{len(self.feeds)} subscriptions" if self.feeds else "press a to add a feed"
+
+    def action_add(self) -> None:
+        def done(url: str | None) -> None:
+            if url:
+                self.sub_title = "looking for a feed…"
+                self.subscribe(url)
+
+        self.app.push_screen(OpenScreen("Address of a feed, or of a site that has one"), done)
+
+    @work(thread=True, exclusive=True)
+    def subscribe(self, url: str) -> None:
+        try:
+            feed = feeds.subscribe(sources.normalise_url(url))
+        except Exception as exc:
+            self.app.call_from_thread(self._subscribed, None, net.describe(exc))
+        else:
+            self.app.call_from_thread(self._subscribed, feed, "")
+
+    def _subscribed(self, feed: feeds.Feed | None, error: str) -> None:
+        app = self.app
+        assert isinstance(app, GutenbergApp)
+        if feed:
+            app.feeds.add(feed)
+            app.notify(f"Subscribed to “{feed.title}”")
+        else:
+            app.notify(f"Could not subscribe: {error}", severity="error", timeout=8)
+        if self.is_attached:
+            self.reload()
+
+    def action_delete(self) -> None:
+        app = self.app
+        assert isinstance(app, GutenbergApp)
+        index = self.query_one(OptionList).highlighted
+        if index is not None and self.feeds:
+            app.feeds.remove(self.feeds[index].url)
+            self.reload()
+
+
 class MainScreen(BookActions, Screen):
     TITLE = "Gutenberg"
 
@@ -409,6 +508,9 @@ class MainScreen(BookActions, Screen):
         Binding("ctrl+t", "next_source", "Next source", priority=True),
         Binding("t", "next_source", "Next source", show=False),
         Binding("T", "previous_source", "Previous source", show=False),
+        Binding("ctrl+o", "open_location", "Open URL/DOI", priority=True),
+        Binding("o", "open_location", "Open URL/DOI", show=False),
+        Binding("f", "feeds", "Feeds"),
         Binding("l", "language", "Wiki language"),
         Binding("b", "browse", "Browse"),
         Binding("s", "shelf", "Shelf"),
@@ -428,11 +530,12 @@ class MainScreen(BookActions, Screen):
         super().__init__()
         self.source = sources.GUTENBERG
         self._timer: Timer | None = None
+        self._feeds: list[feeds.Feed] = []
         self._request = 0  # number of the latest search; older answers are dropped
 
     def compose(self) -> ComposeResult:
         yield Header()
-        tabs = Tabs(*(Tab(name, id=source) for source, name in sources.NAMES.items()), id="sources")
+        tabs = Tabs(*(Tab(name, id=source) for source, name in sources.SEARCHABLE.items()), id="sources")
         tabs.can_focus = False
         yield tabs
         yield Input(placeholder="Search… (↓ for results, ctrl+t for next source)", id="query")
@@ -456,27 +559,35 @@ class MainScreen(BookActions, Screen):
             name = sources.NAMES[self.source]
             if self.source in sources.WIKIS:
                 name += f" ({app.wiki_language})"
-            if not query.strip():
+            if not query.strip() and self.source not in sources.ALWAYS_LISTED:
                 self.query_one(BookList).set_books([])
                 self.sub_title = f"{name} — type a query and press enter"
                 return
-            self.sub_title = f"{name} — searching…"
-            self.search_online(self._request, self.source, query, app.wiki_language, name)
+            subscriptions = app.feeds.list()
+            if self.source == sources.FEEDS and not subscriptions:
+                self.query_one(BookList).set_books([])
+                self.sub_title = f"{name} — no subscriptions yet; press f in the list to add one"
+                return
+            self.sub_title = f"{name} — searching…" if query.strip() else f"{name} — loading…"
+            self.search_online(self._request, self.source, query, app.wiki_language, subscriptions, name)
             return
         books = app.catalog.search(query)
         self.query_one(BookList).set_books(books)
         self.sub_title = f"{len(books)} results" if query.strip() else f"{app.catalog.count():,} books — newest first"
 
     @work(thread=True, exclusive=True, group="search")
-    def search_online(self, request: int, source: str, query: str, language: str, name: str) -> None:
+    def search_online(self, request: int, source: str, query: str, language: str, subscriptions: list[feeds.Feed], name: str) -> None:
         worker = get_current_worker()
 
         def tick() -> None:
             if worker.is_cancelled:
                 raise net.Cancelled
 
+        def warn(message: str) -> None:
+            self.app.call_from_thread(self.app.notify, message, severity="warning", timeout=8)
+
         try:
-            books = sources.search(source, query, language, tick)
+            books = sources.search(source, query, language, tick, subscriptions, warn)
         except net.Cancelled:
             return
         except Exception as exc:
@@ -517,7 +628,9 @@ class MainScreen(BookActions, Screen):
             self.query_one(BookList).set_books([])
             self._stop_timer()
             self._request += 1
-            online = self.source != sources.GUTENBERG and self.query_one(Input).value.strip()
+            online = self.source != sources.GUTENBERG and (
+                self.query_one(Input).value.strip() or self.source in sources.ALWAYS_LISTED
+            )
             if online:  # the user may be cycling past this source
                 self.sub_title = sources.NAMES[self.source]
                 self._timer = self.set_timer(self.SWITCH_DELAY, self.refresh_results, name="search")
@@ -529,6 +642,30 @@ class MainScreen(BookActions, Screen):
 
     def action_previous_source(self) -> None:
         self.query_one(Tabs).action_previous_tab()
+
+    def check_action(self, action: str, parameters: tuple) -> bool | None:
+        # Priority bindings would otherwise also fire below a modal dialog.
+        if action in ("open_location", "next_source"):
+            return self.is_current
+        return True
+
+    def action_open_location(self) -> None:
+        def done(value: str | None) -> None:
+            if value:
+                self.app.open_location(value)  # type: ignore[attr-defined]
+
+        self.app.push_screen(OpenScreen("Read a web page, PDF, EPUB, DOI or arXiv number"), done)
+
+    def action_feeds(self) -> None:
+        self.app.push_screen(FeedsScreen())
+
+    def on_screen_resume(self) -> None:
+        app = self.app
+        assert isinstance(app, GutenbergApp)
+        current = app.feeds.list()
+        if current != self._feeds and self.source == sources.FEEDS:
+            self.refresh_results()
+        self._feeds = current
 
     def action_language(self) -> None:
         app = self.app
@@ -707,6 +844,7 @@ class ReaderScreen(Screen):
         Binding("N", "previous_match", "Previous", show=False),
         Binding("a", "shelve", "Add to shelf"),
         Binding("i", "info", "Info"),
+        Binding("r", "reload", "Download again"),
         Binding("j", "line_down", "Down", show=False),
         Binding("k", "line_up", "Up", show=False),
         Binding("space", "page_down", "Page down", show=False),
@@ -742,7 +880,7 @@ class ReaderScreen(Screen):
         self.load()
 
     @work(thread=True, exclusive=True)
-    def load(self) -> None:
+    def load(self, force: bool = False) -> None:
         app = self.app
         assert isinstance(app, GutenbergApp)
         path = paths.book_path(self.book.id)
@@ -756,10 +894,10 @@ class ReaderScreen(Screen):
             percent = 100 * done // total if total else 0
             if percent != last[0]:
                 last[0] = percent
-                app.call_from_thread(self._set_subtitle, f"downloading… {percent}%")
+                app.call_from_thread(self._set_subtitle, f"downloading… {percent}%" if total else "downloading…")
 
         try:
-            if not path.exists():
+            if force or not path.exists():
                 app.call_from_thread(self._set_subtitle, "downloading…")
                 sources.fetch(self.book, path, progress)
             raw = gutenberg.read_book(path)
@@ -779,7 +917,9 @@ class ReaderScreen(Screen):
 
     def _fail(self, message: str) -> None:
         self.app.notify(message, severity="error", timeout=8)
-        if self.is_current:  # the user may have left already
+        if self.loaded:  # downloading again failed: keep what we have
+            self._update_status()
+        elif self.is_current:  # the user may have left already
             self.app.pop_screen()
 
     def _show(self, paras: list[str]) -> None:
@@ -790,11 +930,16 @@ class ReaderScreen(Screen):
         view = self.query_one(BookView)
         self.query_one(LoadingIndicator).display = False
         view.display = True
-        view.set_paragraphs(paras, app.shelf.get_position(self.book.id))
+        top = view.top_paragraph if self.loaded else app.shelf.get_position(self.book.id)
+        view.set_paragraphs(paras, top)
+        if view.needle:
+            view.matches = text.find(paras, view.needle)
+            view.match_index = -1
         view.focus()
-        self.loaded = True
+        if not self.loaded:
+            self.loaded = True
+            self.set_interval(2.0, self._save_position)
         self._update_status()
-        self.set_interval(2.0, self._save_position)
 
     def _update_status(self) -> None:
         view = self.query_one(BookView)
@@ -830,6 +975,10 @@ class ReaderScreen(Screen):
             self._hide_search()
         else:
             self.app.pop_screen()
+
+    def action_reload(self) -> None:
+        if self.loaded:
+            self.load(force=True)
 
     def action_search(self) -> None:
         search = self.query_one("#search", Input)
@@ -899,6 +1048,7 @@ class GutenbergApp(App[None]):
         self.conn: sqlite3.Connection = connect(self.db_path)
         self.catalog = Catalog(self.conn)
         self.shelf = Shelf(self.conn)
+        self.feeds = feeds.Feeds(self.conn)
 
     def on_mount(self) -> None:
         self.push_screen(MainScreen())
@@ -946,10 +1096,43 @@ class GutenbergApp(App[None]):
         self.call_from_thread(self.notify, f"Catalogue refreshed: {count:,} books")
         self.call_from_thread(self._after_catalog, True)
 
+    def notify(self, message: str, *, markup: bool = False, **kwargs) -> None:
+        """Titles may contain brackets, so messages are never markup."""
+        super().notify(message, markup=False, **kwargs)
+
     # -- book actions ------------------------------------------------------
 
     def open_book(self, book: Book) -> None:
         self.push_screen(ReaderScreen(book))
+
+    @work(thread=True, exclusive=True, group="open")
+    def open_location(self, value: str) -> None:
+        worker = get_current_worker()
+
+        def progress(done: int, total: int | None) -> None:
+            if worker.is_cancelled:
+                raise net.Cancelled
+
+        self.call_from_thread(self.notify, f"Opening {value}…", timeout=3)
+        try:
+            book = sources.open_location(value, paths.book_path, progress)
+        except net.Cancelled:
+            return
+        except net.BookNotAvailable:
+            message = f"No readable text at {value}"
+        except documents.IsFeed:
+            message = "That is a feed: press f in the list, then a, to subscribe"
+        except Exception as exc:
+            message = f"Could not open {value}: {net.describe(exc)}"
+        else:
+            self.call_from_thread(self._opened, book)
+            return
+        self.call_from_thread(self.notify, message, severity="error", timeout=8)
+
+    def _opened(self, book: Book) -> None:
+        if book.source == sources.GUTENBERG:
+            book = self.catalog.get(book.id) or book
+        self.open_book(book)
 
     def show_info(self, book: Book) -> None:
         self.push_screen(InfoScreen(book, self.shelf.contains(book.id)))

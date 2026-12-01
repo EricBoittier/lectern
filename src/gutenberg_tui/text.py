@@ -9,6 +9,15 @@ _START = re.compile(r"^\*\*\* ?START OF (THE|THIS) PROJECT GUTENBERG EBOOK.*$", 
 _END = re.compile(r"^\*\*\* ?END OF (THE|THIS) PROJECT GUTENBERG EBOOK.*$", re.M)
 
 
+# Terminal escape sequences start with control characters; keep tab and newline.
+_CONTROLS = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+
+
+def strip_controls(value: str) -> str:
+    """Remove characters that could control the terminal."""
+    return _CONTROLS.sub("", value)
+
+
 def strip_boilerplate(raw: str) -> str:
     """Remove the Gutenberg licence header and footer if the markers exist."""
     text = raw
@@ -28,7 +37,8 @@ def paragraphs(text: str) -> list[str]:
     where every line is indented (verse, tables, preformatted blocks) are kept
     line for line.
     """
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\f", "\n\n")
+    text = strip_controls(text)
     result: list[str] = []
     for block in re.split(r"\n[ \t]*\n+", text):
         lines = [line.rstrip() for line in block.split("\n") if line.strip()]
@@ -45,9 +55,10 @@ _BULLET = re.compile(r"\s*(?:•|\d+\.) ")
 
 
 def _wrap_line(line: str, width: int) -> list[str]:
-    """Wrap one preformatted line; list items get a hanging indent."""
+    """Wrap one preformatted line; continuation lines stay indented."""
     bullet = _BULLET.match(line)
-    hang = " " * min(bullet.end(), width // 2) if bullet else ""
+    hang = bullet.end() if bullet else len(line) - len(line.lstrip())
+    hang = " " * min(hang, width // 2)
     return textwrap.wrap(line, width, subsequent_indent=hang) or [""]
 
 

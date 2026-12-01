@@ -1,7 +1,8 @@
 # gutenberg-tui
 
 A terminal UI for [Project Gutenberg](https://www.gutenberg.org), Wikipedia,
-Wikisource, Wikibooks and the [Internet Archive](https://archive.org): search,
+Wikisource, Wikibooks, the [Internet Archive](https://archive.org), Standard
+Ebooks, arXiv, Europe PMC, OpenAlex, Hacker News, RSS feeds and any URL: search,
 read in the terminal, search inside a text, and keep a personal shelf saved
 locally. No account or login is involved; the app only makes plain HTTP GETs.
 
@@ -42,6 +43,21 @@ uv sync
 - Internet Archive: the plain text (usually OCR, so expect scanning errors) of
   freely downloadable items. Lending-library items are left out. Results are
   the most downloaded first.
+- Standard Ebooks: proofread public-domain books.
+- arXiv: the HTML version of a paper if there is one, else the text of the PDF.
+  Formulas are shown as LaTeX source.
+- Europe PMC: full text of open-access life-science papers.
+- OpenAlex: search open-access papers, or look up a DOI. The best free copy that
+  can be read is shown, else the abstract. Works without a key on a small shared
+  daily budget; set `OPENALEX_API_KEY` to use your own.
+- Hacker News: the front page without a query. A story opens with the linked
+  article followed by the discussion.
+- Feeds: RSS and Atom, managed with `f`. A site's own address works too if it
+  announces a feed.
+- `ctrl+o`: read a web page, PDF, EPUB, text file, DOI, arXiv number or a link to
+  any of the sites above.
+
+Saved texts do not change; press `r` in the reader to download one again.
 
 ## Keys
 
@@ -52,6 +68,8 @@ Search screen
 | type | search title, author, subject, bookshelf (prefix matching) |
 | `enter` | in the search box: search an online source |
 | `ctrl+t` | next source (in the results also `t` / `T`) |
+| `ctrl+o` | open a URL, DOI or arXiv number (in the results also `o`) |
+| `f` | manage feeds (in the results) |
 | `l` | wiki language (in the results) |
 | `↓` / `enter` | move from the search box to the results |
 | `/` | back to the search box |
@@ -76,6 +94,7 @@ Reader
 | `/` | search in the book, then `n` / `N` for next / previous match |
 | `a` | add to shelf |
 | `i` | book details |
+| `r` | download again |
 | `esc` `q` | back |
 
 The header shows the position in percent and, while searching, the current

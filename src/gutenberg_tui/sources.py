@@ -6,42 +6,39 @@ online. ``fetch`` downloads the text of a book from whichever source it has.
 
 from __future__ import annotations
 
-import hashlib
 import re
-import time
 from pathlib import Path
 from typing import Callable
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import httpx
 
-from gutenberg_tui import gutenberg, htmltext, net
+from gutenberg_tui import documents, feeds, gutenberg, htmltext, net, news, papers, remote, standardebooks
 from gutenberg_tui.catalog import Book
 from gutenberg_tui.net import BookNotAvailable, Progress
+from gutenberg_tui.remote import MAX_SEARCH_WAIT, SEARCH_LIMIT, Tick, make_book, no_tick
 
-SEARCH_LIMIT = 50
 MAX_SUBPAGES = 200
 MAX_ARCHIVE_BYTES = 25_000_000
 SECTION_PAUSE = 1.0  # seconds between requests for the sections of one work
-MAX_WAIT = 90.0  # longest Retry-After to sit out during a download
-MAX_SEARCH_WAIT = 20.0  # the same during a search
-MAX_RETRIES = 4
 
 GUTENBERG = "gutenberg"
 ARCHIVE = "archive"
 WIKIS = {"wikipedia": "Wikipedia", "wikisource": "Wikisource", "wikibooks": "Wikibooks"}
-NAMES = {GUTENBERG: "Gutenberg", **WIKIS, ARCHIVE: "Internet Archive"}
+FEEDS = "feeds"
+WEB = "web"
+# The sources that can be searched, in the order of the tabs.
+SEARCHABLE = {
+    GUTENBERG: "Gutenberg", **WIKIS, ARCHIVE: "Internet Archive", "standard": "Standard Ebooks",
+    "arxiv": "arXiv", "epmc": "Europe PMC", "openalex": "OpenAlex", "hn": "Hacker News", FEEDS: "Feeds",
+}
+NAMES = {**SEARCHABLE, WEB: "Web"}
+# Sources that have something to show without a query.
+ALWAYS_LISTED = {GUTENBERG, "hn", FEEDS}
 # Sources whose long works are split into subpages (Dracula/Chapter 1, ...).
 SPLIT_WORKS = {"wikisource", "wikibooks"}
 
 _LANGUAGE = re.compile(r"[a-z]{2,3}(-[a-z]{2,10})*")
-
-
-Tick = Callable[[], None]
-
-
-def _no_tick() -> None:
-    pass
 
 
 def valid_language(code: str) -> bool:
@@ -49,33 +46,37 @@ def valid_language(code: str) -> bool:
     return code == "simple" or _LANGUAGE.fullmatch(code) is not None
 
 
-def remote_id(source: str, key: str) -> int:
-    """A stable id for a text without a Gutenberg number: always negative."""
-    digest = hashlib.sha256(f"{source}\0{key}".encode()).digest()
-    return -1 - int.from_bytes(digest[:6], "big")
-
-
-def _remote_book(source: str, key: str, title: str, **fields: str) -> Book:
-    values = dict(authors="", language="", subjects="", bookshelves="", issued="")
-    values.update(fields)
-    return Book(id=remote_id(source, key), title=title, source=source, key=key, **values)
-
-
 # -- search ----------------------------------------------------------------
 
 
-def search(source: str, query: str, language: str = "en", tick: Tick = _no_tick) -> list[Book]:
+def search(
+    source: str,
+    query: str,
+    language: str = "en",
+    tick: Tick = no_tick,
+    subscriptions: list[feeds.Feed] | None = None,
+    warn: Callable[[str], None] = lambda message: None,
+) -> list[Book]:
     """Search an online source. Blocking; raises on network errors.
 
     ``tick`` is called while waiting and may raise to abandon the search.
+    ``warn`` is told about partial failures.
     """
-    if not query.strip():
+    if source == FEEDS:
+        return feeds.latest(subscriptions or [], query, tick, warn)
+    if not query.strip() and source not in ALWAYS_LISTED:
         return []
     with net.client() as http:
         if source in WIKIS:
             return _search_wiki(http, source, query, language, tick)
         if source == ARCHIVE:
             return _search_archive(http, query, tick)
+        searches = {
+            "standard": standardebooks.search, "arxiv": papers.search_arxiv, "epmc": papers.search_epmc,
+            "openalex": papers.search_openalex, "hn": news.search,
+        }
+        if source in searches:
+            return searches[source](http, query, tick)
     raise ValueError(f"unknown source {source!r}")
 
 
@@ -85,14 +86,8 @@ def _wiki_api(source: str, language: str) -> str:
     return f"https://{language}.{source}.org/w/api.php"
 
 
-def _get_json(http: httpx.Client, url: str, params=None) -> dict:
-    response = http.get(url, params=params)
-    response.raise_for_status()
-    return response.json()
-
-
 def _search_wiki(http: httpx.Client, source: str, query: str, language: str, tick: Tick) -> list[Book]:
-    data = _get_json_patiently(
+    data = remote.get_json(
         http,
         _wiki_api(source, language),
         {
@@ -107,7 +102,7 @@ def _search_wiki(http: httpx.Client, source: str, query: str, language: str, tic
     pages = data.get("query", {}).get("pages", [])
     pages.sort(key=lambda page: page.get("index", 0))
     return [
-        _remote_book(
+        make_book(
             source, f"{language}:{page['title']}", page["title"],
             subjects=page.get("description", ""), language=language,
             issued=page.get("touched", "")[:10],
@@ -135,7 +130,7 @@ def _joined(value) -> str:
 def _search_archive(http: httpx.Client, query: str, tick: Tick) -> list[Book]:
     if not re.search(r"\w", query):
         return []
-    data = _get_json_patiently(
+    data = remote.get_json(
         http,
         "https://archive.org/advancedsearch.php",
         [("q", archive_query(query))]
@@ -144,38 +139,13 @@ def _search_archive(http: httpx.Client, query: str, tick: Tick) -> list[Book]:
         tick, MAX_SEARCH_WAIT,
     )
     return [
-        _remote_book(
+        make_book(
             ARCHIVE, doc["identifier"], _joined(doc.get("title")) or doc["identifier"],
             authors=_joined(doc.get("creator")), language=_joined(doc.get("language")),
             subjects=_joined(doc.get("subject")), issued=_joined(doc.get("date"))[:10],
         )
         for doc in data.get("response", {}).get("docs", [])
     ]
-
-
-def _wait(seconds: float, tick: Tick) -> None:
-    """Sleep, calling ``tick`` regularly so that it can cancel the download."""
-    end = time.monotonic() + seconds
-    while (left := end - time.monotonic()) > 0:
-        tick()
-        time.sleep(min(left, 0.25))
-
-
-def _get_json_patiently(
-    http: httpx.Client, url: str, params=None, tick: Tick = _no_tick, max_wait: float = MAX_WAIT
-) -> dict:
-    """Like ``_get_json``, but wait when told to slow down."""
-    for attempt in range(MAX_RETRIES + 1):
-        tick()
-        try:
-            return _get_json(http, url, params)
-        except httpx.HTTPStatusError as exc:
-            asked = net.retry_after(exc.response)
-            delay = 5.0 * 2**attempt if asked is None else max(asked, 1.0)
-            if exc.response.status_code not in (429, 503) or attempt == MAX_RETRIES or delay > max_wait:
-                raise
-        _wait(delay, tick)
-    raise AssertionError("unreachable")
 
 
 # -- fetch -----------------------------------------------------------------
@@ -185,21 +155,38 @@ def fetch(book: Book, dest: Path, progress: Progress | None = None) -> Path:
     """Download the text of ``book`` to ``dest``."""
     if book.source == GUTENBERG:
         return gutenberg.fetch_book(book.id, dest, progress)
+
+    def tick() -> None:
+        if progress:
+            progress(0, None)  # lets the caller cancel
+
     with net.client() as http:
         if book.source in WIKIS:
             content = _wiki_text(http, book, progress)
         elif book.source == ARCHIVE:
             content = _archive_text(http, book.key, progress)
+        elif book.source == "standard":
+            content = standardebooks.fetch_text(http, book.key, progress)
+        elif book.source == "arxiv":
+            content = f"{book.title}\n\n{papers.arxiv_text(http, book.key, progress, tick)}"
+        elif book.source == "epmc":
+            content = papers.epmc_text(http, book.key, tick)
+        elif book.source == "openalex":
+            content = papers.openalex_text(http, book.key, progress, tick)
+        elif book.source == "hn":
+            content = news.fetch_text(http, book.key, progress, tick)
+        elif book.source == WEB:
+            content = _web_text(http, book, progress, tick)
         else:
             raise ValueError(f"unknown source {book.source!r}")
     if not content.strip():
         raise BookNotAvailable(book.url)
-    return net.write_atomic(dest, content.encode("utf-8"))
+    return net.write_atomic(dest, content.encode("utf-8", "replace"))
 
 
-def _wiki_page(http: httpx.Client, api: str, title: str, tick: Tick = _no_tick) -> tuple[str, str, list[str]]:
+def _wiki_page(http: httpx.Client, api: str, title: str, tick: Tick = no_tick) -> tuple[str, str, list[str]]:
     """The title (after redirects), text and links of a wiki page."""
-    data = _get_json_patiently(
+    data = remote.get_json(
         http, api,
         {
             "action": "parse", "format": "json", "formatversion": "2", "page": title,
@@ -230,7 +217,7 @@ def _wiki_text(http: httpx.Client, book: Book, progress: Progress | None) -> str
                 if progress:
                     progress(done, min(len(chapters), MAX_SUBPAGES))
 
-            _wait(SECTION_PAUSE, tick)
+            remote.wait(SECTION_PAUSE, tick)
             try:
                 _, chapter_text, _ = _wiki_page(http, api, chapter, tick)
             except BookNotAvailable:
@@ -260,7 +247,7 @@ def clean_ocr(content: str) -> str:
 
 
 def _archive_text(http: httpx.Client, identifier: str, progress: Progress | None) -> str:
-    data = _get_json(http, f"https://archive.org/metadata/{quote(identifier, safe='')}/files")
+    data = remote.get_json(http, f"https://archive.org/metadata/{quote(identifier, safe='')}/files")
     names = archive_files(data.get("result") or [])
     if not names:
         raise BookNotAvailable(identifier)
@@ -284,3 +271,122 @@ def _archive_text(http: httpx.Client, identifier: str, progress: Progress | None
         if content.strip():
             parts.append(f"{name}\n\n{content}" if len(names) > 1 else content)
     return "\n\n".join(parts)
+
+
+# -- the web ---------------------------------------------------------------
+
+
+def _web_text(http: httpx.Client, book: Book, progress: Progress | None, tick: Tick) -> str:
+    inline = feeds.full_content.get(book.key)
+    if inline is not None:
+        content = documents.fragment_text(inline)
+        if len(content) >= feeds.MIN_FULL_CONTENT:
+            return f"{book.title}\n\n{content}"
+    extracted = documents.extract(net.get_document(book.key, progress, http), tick)
+    return _with_title(extracted.title or book.title, extracted.content)
+
+
+def _with_title(title: str, content: str) -> str:
+    if title and not content.lstrip().lower().startswith(title.lower()):
+        return f"{title}\n\n{content}"
+    return content
+
+
+def normalise_url(value: str) -> str:
+    """Add a missing scheme; refuse anything but http and https."""
+    value = value.strip()
+    if "://" not in value:
+        value = "https://" + value
+    parts = urlsplit(value)
+    if parts.scheme not in ("http", "https") or not parts.hostname or any(c.isspace() for c in value):
+        raise ValueError("that is not a web address")
+    if "." not in parts.hostname and parts.hostname != "localhost":
+        raise ValueError("that is not a web address, DOI or arXiv number")
+    return value
+
+
+def recognise(value: str) -> tuple[str, str] | None:
+    """The (source, key) of an address that a source handles better than the web."""
+    value = value.strip()
+    arxiv = re.fullmatch(rf"(?i:arxiv:)?\s*({papers.ARXIV_ID.pattern})", value)
+    if arxiv:
+        return "arxiv", arxiv.group(1)
+    bare_doi = re.sub(r"(?i)^doi:\s*", "", value)
+    if bare_doi.startswith("10.") and papers.find_doi(bare_doi):
+        return "openalex", papers.find_doi(bare_doi) or ""
+    if re.fullmatch(r"(?i)pmc\d+", value):
+        return "epmc", value.upper()
+    try:
+        parts = urlsplit(normalise_url(value))
+    except ValueError:
+        return None
+    host = (parts.hostname or "").removeprefix("www.")
+    path = unquote(parts.path)
+    if host in ("doi.org", "dx.doi.org"):
+        doi = papers.find_doi(path)
+        return ("openalex", doi) if doi else None
+    if host == "arxiv.org" or host.endswith(".arxiv.org"):
+        match = re.match(rf"/(?:abs|pdf|html)/({papers.ARXIV_ID.pattern})", path)
+        return ("arxiv", match.group(1)) if match else None
+    if host in ("pmc.ncbi.nlm.nih.gov", "ncbi.nlm.nih.gov", "europepmc.org"):
+        match = re.search(r"(PMC\d+)", path)
+        return ("epmc", match.group(1)) if match else None
+    if host == "news.ycombinator.com":
+        identifier = parse_qs(parts.query).get("id", [""])[0]
+        return ("hn", identifier) if identifier.isdecimal() else None
+    if host == "archive.org":
+        match = re.match(r"/details/([^/]+)", path)
+        return (ARCHIVE, match.group(1)) if match else None
+    if host == "standardebooks.org":
+        match = re.match(rf"/ebooks/({standardebooks.KEY.pattern})/?$", path)
+        return ("standard", match.group(1)) if match else None
+    if host == "gutenberg.org":
+        match = re.match(r"/ebooks/(\d+)", path)
+        return (GUTENBERG, match.group(1)) if match else None
+    wiki = re.fullmatch(r"([a-z-]+)(?:\.m)?\.(wikipedia|wikisource|wikibooks)\.org", host)
+    if wiki and valid_language(wiki.group(1)) and path.startswith("/wiki/"):
+        return wiki.group(2), f"{wiki.group(1)}:{path[len('/wiki/'):].replace('_', ' ')}"
+    return None
+
+
+def open_location(value: str, dest_for: Callable[[int], Path], progress: Progress | None = None) -> Book:
+    """The text at a URL, DOI or arXiv number. Blocking.
+
+    Web pages are saved to ``dest_for(book.id)``, as they have to be downloaded
+    to learn their title. Gutenberg books carry only their number.
+    """
+    known = recognise(value)
+
+    def tick() -> None:
+        if progress:
+            progress(0, None)
+
+    if known:
+        source, key = known
+        if source == GUTENBERG:
+            return Book(int(key), f"Gutenberg book {key}", "", "", "", "", "")
+        if source in WIKIS:
+            return make_book(source, key, key.partition(":")[2], language=key.partition(":")[0])
+        if source == "standard":
+            parts = key.split("/")
+            return make_book(source, key, parts[1].replace("-", " ").title(), authors=parts[0].replace("-", " ").title())
+        with net.client() as http:
+            if source == "openalex":
+                return papers.lookup_doi(http, key, tick)
+            if source == "hn":
+                return news.story_book(news.get_item(http, key, tick), key)
+            if source == ARCHIVE:
+                meta = remote.get_json(http, f"https://archive.org/metadata/{quote(key, safe='')}/metadata", tick=tick)
+                meta = meta.get("result") or {}
+                return make_book(ARCHIVE, key, _joined(meta.get("title")) or key, authors=_joined(meta.get("creator")))
+            found = {"arxiv": papers.search_arxiv, "epmc": papers.search_epmc}[source](http, key, tick)
+        if not found:
+            raise BookNotAvailable(key)
+        return found[0]
+    url = normalise_url(value)
+    document = net.get_document(url, progress)
+    extracted = documents.extract(document, tick)
+    title = extracted.title or unquote(urlsplit(url).path.rstrip("/").rpartition("/")[2]) or url
+    book = make_book(WEB, url, title, authors=urlsplit(document.url).hostname or "")
+    net.write_atomic(dest_for(book.id), _with_title(book.title, extracted.content).encode("utf-8", "replace"))
+    return book
