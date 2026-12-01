@@ -37,7 +37,7 @@ from textual.widgets.option_list import Option
 from textual.worker import get_current_worker
 
 from lectern import (
-    activity, backdrop, documents, editor, feeds, gutenberg, leader, library, net, notes, pageimages, paths, preview, sources, text,
+    activity, backdrop, documents, editor, feeds, graphics, gutenberg, leader, library, net, notes, pageimages, paths, preview, sources, text,
     theme,
 )
 from lectern import query as queries
@@ -98,7 +98,7 @@ class BookList(OptionList):
             prompt = Text(book.short_title)
             if book.authors:
                 prompt.append(f" — {book.authors}", style="dim")
-            if book.source in (*sources.WIKIS, "hn", "openalex") and book.subjects:
+            if book.source in (*sources.WIKIS, "hn") and book.subjects:
                 prompt.append(f" — {book.subjects}", style="dim")
             if show_source and book.source != sources.GUTENBERG:
                 prompt.append(f"  {sources.NAMES.get(book.source, book.source)}", style="cyan")
@@ -1001,6 +1001,7 @@ class ReaderScreen(Screen):
         self.loaded = False
         self.view = BookView(id="view")
         self.highlights: list[Annotation] = []
+        self.formulas: dict[int, str] = {}
         self.page_images: list[pageimages.PageImage] = []
         self._image_index: int | None = None
         self._image_pinned = False
@@ -1058,8 +1059,8 @@ class ReaderScreen(Screen):
         except Exception as exc:
             app.call_from_thread(self._fail, f"Could not load “{self.book.short_title}”: {net.describe(exc)}")
             return
-        paras = text.paragraphs(text.strip_boilerplate(raw))
-        app.call_from_thread(self._show, paras)
+        paras, formulas = text.paragraphs_with_formulas(text.strip_boilerplate(raw))
+        app.call_from_thread(self._show, paras, formulas)
 
     def _set_subtitle(self, value: str) -> None:
         self.sub_title = value
@@ -1085,7 +1086,7 @@ class ReaderScreen(Screen):
         elif self.is_current:  # the user may have left already
             self.app.pop_screen()
 
-    def _show(self, paras: list[str]) -> None:
+    def _show(self, paras: list[str], formulas: dict[int, str] | None = None) -> None:
         if not self.is_attached:
             return
         app = self.app
@@ -1101,6 +1102,8 @@ class ReaderScreen(Screen):
         else:
             top = app.shelf.get_position(self.book.id) or app.history.get_position(self.book.id)
         app.history.opened(self.book)
+        self.formulas = formulas or {}
+        view.pictures = {}
         view.set_paragraphs(paras, top)
         if view.needle:
             view.matches = text.find(paras, view.needle)
@@ -1112,6 +1115,43 @@ class ReaderScreen(Screen):
         self._pull_notes()
         self._update_status()
         self.find_page_images()
+        self.draw_formulas()
+
+    # -- formulas ----------------------------------------------------------
+
+    def draw_formulas(self) -> None:
+        """Show displayed formulas as pictures, if the terminal can."""
+        app = self.app
+        assert isinstance(app, LecternApp)
+        if self.formulas and app.formula_pictures:
+            cell = graphics.cell_size(app.size.width, app.size.height)
+            colour = app.get_css_variables()["foreground"]
+            self._draw_formulas(self.formulas, cell, colour)
+        else:
+            self.view.set_pictures({})
+
+    @work(thread=True, exclusive=True, group="formulas")
+    def _draw_formulas(self, formulas: dict[int, str], cell: tuple[int, int], colour: str) -> None:
+        with self.app.activities.run(f"Drawing {len(formulas)} formulas", quiet=True):  # type: ignore[attr-defined]
+            pictures = graphics.formulas(formulas, cell, colour)
+        self.app.call_from_thread(self._formulas_drawn, formulas, pictures)
+
+    def _formulas_drawn(self, formulas: dict[int, str], pictures: dict[int, graphics.Picture]) -> None:
+        if self.is_attached and formulas is self.formulas:
+            self.view.set_pictures(pictures)
+
+    @on(BookView.PicturesPlaced)
+    def _on_pictures(self, event: BookView.PicturesPlaced) -> None:
+        self.app.send_pictures(event.pictures)  # type: ignore[attr-defined]
+
+    def action_toggle_formulas(self) -> None:
+        app = self.app
+        assert isinstance(app, LecternApp)
+        if not graphics.supported():
+            self.notify("This terminal cannot show formulas as pictures")
+            return
+        app.catalog.set_meta("formulas", "text" if app.formula_pictures else "pictures")
+        self.draw_formulas()
 
     # -- images of the page as the background ------------------------------
 
@@ -1581,6 +1621,7 @@ class LecternApp(App[None]):
         self._leader: leader.LeaderMenu | None = None
         self.see_through = backdrop.SeeThrough()
         self._backdrop_request = 0
+        self._sent: dict[int, graphics.Picture] = {}  # pictures the terminal knows
         self._backdrop_file: Path | None = None
         self._backdrop_timer: Timer | None = None
         self._page_image: Path | None = None
@@ -1694,6 +1735,9 @@ class LecternApp(App[None]):
                 self.refresh_css(animate=False)
             self.theme = theme.NAME
             self.update_backdrop()
+            for screen in self.screen_stack:
+                if isinstance(screen, ReaderScreen) and screen.loaded:
+                    screen.draw_formulas()
 
     # -- backdrop ----------------------------------------------------------
 
@@ -1800,10 +1844,26 @@ class LecternApp(App[None]):
                 widget.refresh()
 
     def forget_backdrop(self) -> None:
-        """Free the image in the terminal, after the app has ended."""
-        if self._backdrop_file and sys.__stdout__ is not None and sys.__stdout__.isatty():
-            sys.__stdout__.write(backdrop.remove())
+        """Free the images in the terminal, after the app has ended."""
+        sequence = (backdrop.remove() if self._backdrop_file else "") + graphics.forget(list(self._sent.values()))
+        if sequence and sys.__stdout__ is not None and sys.__stdout__.isatty():
+            sys.__stdout__.write(sequence)
             sys.__stdout__.flush()
+
+    @property
+    def formula_pictures(self) -> bool:
+        return graphics.supported() and self.catalog.get_meta("formulas", "pictures") == "pictures"
+
+    def send_pictures(self, pictures: list[graphics.Picture]) -> None:
+        """Make the terminal know pictures it does not know in this size."""
+        new = [picture for picture in pictures if self._sent.get(picture.id) != picture]
+        for picture in new:
+            if self._sent.get(picture.id) is not None:
+                self._write(graphics.forget([self._sent[picture.id]]))
+            self._sent[picture.id] = picture
+        if new:
+            self._write("".join(map(graphics.send, new)))
+            self._redraw()
 
     def show_page_image(self, path: Path | None) -> None:
         self._page_image = path
@@ -2018,6 +2078,11 @@ class LecternApp(App[None]):
             finally:
                 if self._backdrop_file:
                     self.update_backdrop()
+                # the terminal may have dropped the pictures meanwhile
+                self._sent.clear()
+                for screen in self.screen_stack:
+                    if isinstance(screen, ReaderScreen):
+                        screen.view.resend_pictures()
         except SuspendNotSupported:
             self.notify(f"The editor cannot be opened from here; the file is {path}", severity="warning", timeout=8)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:

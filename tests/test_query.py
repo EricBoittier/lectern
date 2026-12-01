@@ -102,8 +102,6 @@ def test_filters_reach_the_sources():
     epmc = captured(papers.search_epmc, q, {})
     assert 'AUTH:"hinton"' in epmc["query"] and "FIRST_PDATE:[2012-01-01 TO 2013-12-31]" in epmc["query"]
     assert epmc["query"].endswith('NOT "vision"')
-    openalex = captured(papers.search_openalex, q, {})
-    assert "from_publication_date:2012-01-01" in openalex["filter"] and openalex["search"] == '"deep learning" NOT vision'
     hn = captured(news.search, "author:pg date:2007-04 lisp", {})
     assert hn["tags"] == "story,author_pg" and hn["numericFilters"] == "created_at_i>=1175385600,created_at_i<=1177977599"
     assert "date:[1800-01-01 TO 1850-12-31]" in sources.archive_query("x date:1800..1850")

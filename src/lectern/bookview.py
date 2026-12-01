@@ -6,6 +6,7 @@ import re
 from bisect import bisect_left, bisect_right
 
 from rich.cells import cell_len
+from rich.color import Color
 from rich.segment import Segment
 from rich.style import Style
 from textual import events
@@ -16,6 +17,7 @@ from textual.strip import Strip
 
 from lectern import text
 from lectern.annotations import COLOURS, Annotation, Position, span_text
+from lectern.graphics import PLACEHOLDER, Picture
 from lectern.query import smartcase
 
 # Black on a pastel reads well on dark and light terminals alike.
@@ -45,6 +47,13 @@ class BookView(ScrollView):
     class Scrolled(Message):
         pass
 
+    class PicturesPlaced(Message):
+        """The terminal must know these pictures in these sizes."""
+
+        def __init__(self, pictures: list[Picture]) -> None:
+            super().__init__()
+            self.pictures = pictures
+
     class SelectionChanged(Message):
         """Selecting started, changed or ended."""
 
@@ -72,6 +81,8 @@ class BookView(ScrollView):
         self.flash: str | None = None  # characters typed for a jump
         self._targets: dict[str, Position] = {}  # label -> position
         self.backdrop: list[list[str]] | None = None  # colours of the screen's cells
+        self.pictures: dict[int, Picture] = {}  # displayed formulas, by paragraph
+        self._picture_rows: dict[int, tuple[Picture, int]] = {}  # line -> row of a picture
         self._highlights: dict[int, list[tuple[int, int, Style]]] = {}
         self._mouse_from: Position | None = None
         self._dragged = False
@@ -100,11 +111,48 @@ class BookView(ScrollView):
         self._pending_top = None
         self._wrap_width = width
         self.lines = text.wrap(self.paras, width)
+        self._place_pictures(width)
         self.starts = text.line_starts(self.paras, self.lines)
         self.virtual_size = Size(width, len(self.lines))
         self.scroll_to_paragraph(top)
         self.refresh()
         self.post_message(self.Scrolled())
+
+    def _place_pictures(self, width: int) -> None:
+        """Put the rows of a picture in place of a formula's text."""
+        self._picture_rows = {}
+        if not self.pictures:
+            return
+        lines: list[tuple[int, str]] = []
+        index = 0
+        while index < len(self.lines):
+            para = self.lines[index][0]
+            end = index
+            while end < len(self.lines) and self.lines[end][0] == para:
+                end += 1
+            picture = self.pictures.get(para)
+            if picture is None:
+                lines += self.lines[index:end]
+            else:
+                fitted = picture.fit(width - 4)
+                for row in range(fitted.rows):
+                    self._picture_rows[len(lines)] = (fitted, row)
+                    lines.append((para, ""))
+                lines.append((para, ""))
+            index = end
+        self.lines = lines
+        self.resend_pictures()
+
+    def resend_pictures(self) -> None:
+        placed = [picture for picture, row in self._picture_rows.values() if row == 0]
+        if placed:
+            self.post_message(self.PicturesPlaced(placed))
+
+    def set_pictures(self, pictures: dict[int, Picture]) -> None:
+        if pictures != self.pictures:
+            self.pictures = pictures
+            if self.paras:
+                self._rewrap()
 
     def _text_width(self) -> int:
         # Books always scroll, so reserve room for the vertical scrollbar.
@@ -481,9 +529,24 @@ class BookView(ScrollView):
         base = self.rich_style
         if index >= len(self.lines):
             strip = Strip.blank(width, base)
+        elif index in self._picture_rows:
+            strip = self._picture_strip(index, base).adjust_cell_length(width, base)
         else:
             strip = Strip(self._segments(index, base)).adjust_cell_length(width, base)
         return self._on_backdrop(strip, y, base) if self.backdrop else strip
+
+    def _picture_strip(self, index: int, base: Style) -> Strip:
+        picture, row = self._picture_rows[index]
+        para = self.lines[index][0]
+        # no style may change the foreground colour: it names the picture
+        back = base
+        selection = self.selection
+        marks = self._highlights.get(para)
+        if selection and selection[0][0] <= para <= selection[1][0]:
+            back = base + Style(bgcolor="#808080")
+        elif marks:
+            back = base + Style(bgcolor=Color.parse(marks[-1][2].bgcolor.name if marks[-1][2].bgcolor else "default"))
+        return Strip([Segment("  ", base), *picture.row(row, back)])
 
     def _on_backdrop(self, strip: Strip, y: int, base: Style) -> Strip:
         """Colour the cells that have no colour of their own."""
@@ -500,6 +563,10 @@ class BookView(ScrollView):
             if style.reverse or (style.bgcolor is not None and style.bgcolor != base.bgcolor):
                 out.append(segment)
                 x += segment.cell_length
+                continue
+            if segment.text.startswith(PLACEHOLDER):  # a cell with diacritics: keep it whole
+                out.append(Segment(segment.text, style + Style(bgcolor=colours[min(x, len(colours) - 1)])))
+                x += 1
                 continue
             for char in segment.text:
                 colour = colours[min(x, len(colours) - 1)]

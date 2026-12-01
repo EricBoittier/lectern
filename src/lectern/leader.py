@@ -17,6 +17,7 @@ READER: Menu = {
         "r": ("download again", "reload"),
         "i": ("details", "info"),
         "o": ("open in Obsidian", "obsidian"),
+        "f": ("formulas: pictures/text", "toggle_formulas"),
     }),
 }
 COMMON: Menu = {

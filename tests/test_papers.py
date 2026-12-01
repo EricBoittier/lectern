@@ -21,7 +21,7 @@ def client(handler):
 
 def test_jats():
     content = papers.jats_text(JATS)
-    for expected in ("On E. coli", "Jo Doe", "ABSTRACT", "METHODS", "We used H2O [1].", "a=b", "Detail", "Figure 1", "A picture.", "Doe J. Nature"):
+    for expected in ("On E. coli", "Jo Doe", "ABSTRACT", "METHODS", "We used H2O [1].", "\\[a=b\\]", "Detail", "Figure 1", "A picture.", "Doe J. Nature"):
         assert expected in content
     assert "documentclass" not in content
 
@@ -55,55 +55,6 @@ def test_arxiv_without_html_falls_back_to_pdf(monkeypatch):
 def test_find_doi():
     assert papers.find_doi("see https://doi.org/10.1038/nature12373.") == "10.1038/nature12373"
     assert papers.find_doi("10.1/x") is None
-
-
-WORK = {
-    "id": "https://openalex.org/W1", "doi": "https://doi.org/10.1000/x", "title": "T",
-    "ids": {"pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/42", "arxiv": "https://arxiv.org/abs/1304.1068"},
-    "best_oa_location": {"is_oa": True, "pdf_url": "https://repo.example/x.pdf", "landing_page_url": "https://repo.example/x"},
-    "locations": [{"is_oa": False, "pdf_url": "https://paywall.example/x.pdf"}],
-    "abstract_inverted_index": {"world": [1], "Hello": [0]},
-}
-
-
-def test_copies_are_free_ones_best_first():
-    assert papers.copies(WORK) == [
-        ("epmc", "PMC42"), ("arxiv", "1304.1068"), ("web", "https://repo.example/x.pdf"), ("web", "https://repo.example/x"),
-    ]
-
-
-def test_openalex_tries_copies_in_turn():
-    def handler(request):
-        if request.url.host == "api.openalex.org":
-            return httpx.Response(200, json=WORK)
-        if request.url.host == "repo.example":
-            return httpx.Response(200, text="word " * 3000, headers={"Content-Type": "text/plain"})
-        return httpx.Response(403 if "arxiv" in request.url.host else 404)
-
-    content = papers.openalex_text(client(handler), "10.1000/x")
-    assert content.startswith("word") and "repo.example/x.pdf" in content
-
-
-def test_openalex_falls_back_to_the_abstract():
-    def handler(request):
-        return httpx.Response(200, json=WORK) if request.url.host == "api.openalex.org" else httpx.Response(403)
-
-    content = papers.openalex_text(client(handler), "10.1000/x")
-    assert "Hello world" in content and "No free full text" in content and "403" in content
-
-
-def test_openalex_key_is_optional(monkeypatch):
-    seen = []
-
-    def handler(request):
-        seen.append(request.url.params.get("api_key"))
-        return httpx.Response(200, json={"results": [WORK]})
-
-    monkeypatch.delenv("OPENALEX_API_KEY", raising=False)
-    assert papers.search_openalex(client(handler), "x")[0].url == "https://doi.org/10.1000/x"
-    monkeypatch.setenv("OPENALEX_API_KEY", "k")
-    papers.search_openalex(client(handler), "x")
-    assert seen == [None, "k"]
 
 
 def test_document_size_limit():

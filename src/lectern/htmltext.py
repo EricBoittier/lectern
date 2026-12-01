@@ -11,6 +11,8 @@ import re
 from html.parser import HTMLParser
 from urllib.parse import unquote
 
+from lectern import mathml
+
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
 SKIP_TAGS = {
     "audio", "button", "canvas", "figure", "form", "iframe", "nav", "noscript", "object", "script",
@@ -29,6 +31,9 @@ BLOCKS = {
 HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
 
 
+_SPAN = re.compile(r"\\\((.+?)\\\)", re.S)
+
+
 class _Converter(HTMLParser):
     def __init__(self, figures: bool) -> None:
         super().__init__(convert_charrefs=True)
@@ -38,6 +43,9 @@ class _Converter(HTMLParser):
         self.buf: list[str] = []
         self.skip: list[str] = []  # open tags inside a skipped element
         self.math: str | None = None
+        self.math_nodes: list[mathml.Node] = []  # open MathML elements
+        self.math_display = False
+        self.row_equation = False  # the table row holds a displayed formula
         self.in_annotation = False
         self.pre = 0
         self.lists: list[list] = []  # [tag, counter]
@@ -78,11 +86,19 @@ class _Converter(HTMLParser):
             return
         attr = dict(attrs)
         if self.math is not None:
-            if tag == "annotation":
+            if tag == "annotation" and "tex" in (attr.get("encoding") or "tex"):
                 self.in_annotation = True
+            if tag not in VOID:
+                node = mathml.Node(tag, {name: value or "" for name, value in attrs})
+                self.math_nodes[-1].children.append(node)
+                self.math_nodes.append(node)
             return
         if tag == "math":
             self.math = attr.get("alttext") or ""
+            self.math_nodes = [mathml.Node("math")]
+            self.math_display = attr.get("display") == "block" or "mwe-math-element-block" in (attr.get("class") or "")
+            if self.row is not None and self.row_equation:
+                self.math_display = True
             return
         classes = set((attr.get("class") or "").split())
         style = re.sub(r"\s+", "", attr.get("style") or "").lower()
@@ -101,6 +117,7 @@ class _Converter(HTMLParser):
         elif tag == "tr":
             self.flush()
             self.row = []
+            self.row_equation = "ltx_equation" in classes or "ltx_eqn_row" in classes
         elif self.row is not None:
             if tag in BLOCKS or tag == "li":
                 self.buf.append(" ")
@@ -134,6 +151,14 @@ class _Converter(HTMLParser):
         self._cell()
         cells = [cell for cell in self.row if cell]
         self.row = None
+        if cells and self.row_equation:
+            # the parts of one formula, and perhaps its number
+            formula = " ".join(part for cell in cells for part in _SPAN.findall(cell))
+            number = next((cell for cell in cells if re.fullmatch(r"\([\w.]+\)", cell)), "")
+            if formula:
+                formula = formula.replace("\\displaystyle", "").strip()
+                self.blocks.append((False, f"\\[{formula}" + (f"\\qquad{number}" if number else "") + "\\]"))
+                return
         if cells:
             line = " | ".join(cells)
             # A lone cell is usually layout, not data.
@@ -148,9 +173,22 @@ class _Converter(HTMLParser):
         if self.math is not None:
             if tag == "annotation":
                 self.in_annotation = False
-            elif tag == "math":
-                self.buf.append(_clean_math(self.math))
+            if tag != "math":
+                if any(node.tag == tag for node in self.math_nodes[1:]):
+                    while self.math_nodes.pop().tag != tag:
+                        pass
+            else:
+                tex = _clean_math(self.math) or mathml.to_tex(self.math_nodes[0])
                 self.math = None
+                if not tex:
+                    pass
+                elif self.math_display and self.row is None:
+                    prefix = "".join(self.buf).strip()
+                    if prefix:
+                        self.flush()
+                    self.blocks.append((False, f"\\[{tex}\\]"))
+                else:
+                    self.buf.append(f"\\({tex}\\)")
             return
         if tag in ("tr", "table") and self.row is not None:
             self._end_row()
@@ -178,6 +216,7 @@ class _Converter(HTMLParser):
         if self.math is not None:
             if self.in_annotation and not self.math:
                 self.math = data
+            self.math_nodes[-1].text += data
             return
         # Source line breaks are only spaces; real ones come from <br>.
         self.buf.append(data if self.pre else re.sub(r"\s+", " ", data))

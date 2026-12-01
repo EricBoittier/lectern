@@ -31,6 +31,19 @@ def strip_boilerplate(raw: str) -> str:
 
 
 def paragraphs(text: str) -> list[str]:
+    """Split text into paragraphs; formulas become readable text."""
+    return paragraphs_with_formulas(text)[0]
+
+
+def paragraphs_with_formulas(text: str) -> tuple[list[str], dict[int, str]]:
+    """Paragraphs, and the LaTeX of those that are displayed formulas."""
+    from lectern import mathtext
+
+    paras = _paragraphs(text)
+    return mathtext.split(paras) if mathtext.has_math(text) else (paras, {})
+
+
+def _paragraphs(text: str) -> list[str]:
     """Split text into paragraphs.
 
     Prose paragraphs have their lines joined with single spaces. Paragraphs

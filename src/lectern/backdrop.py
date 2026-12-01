@@ -193,8 +193,8 @@ def remove() -> str:
     return f"\x1b_Ga=d,d=I,i={IMAGE_ID},q=2\x1b\\"
 
 
-def pixel_size(columns: int, rows: int) -> tuple[int, int]:
-    """The screen's size in pixels, as far as known, kept moderate."""
+def window_pixels() -> tuple[int, int]:
+    """The terminal window's size in pixels, or zeros."""
     width, height = 0, 0
     try:
         import fcntl
@@ -204,6 +204,12 @@ def pixel_size(columns: int, rows: int) -> tuple[int, int]:
         _, _, width, height = struct.unpack("HHHH", fcntl.ioctl(sys.__stdout__.fileno(), termios.TIOCGWINSZ, b"\0" * 8))  # type: ignore[union-attr]
     except (ImportError, OSError, AttributeError, ValueError):
         pass
+    return width, height
+
+
+def pixel_size(columns: int, rows: int) -> tuple[int, int]:
+    """The screen's size in pixels, as far as known, kept moderate."""
+    width, height = window_pixels()
     if width < columns or height < rows:
         width, height = columns * 10, rows * 20
     shrink = min(1.0, 1600 / max(width, height))

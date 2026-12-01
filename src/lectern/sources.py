@@ -37,7 +37,7 @@ WEB = "web"
 # The sources that can be searched, in the order of the tabs.
 SEARCHABLE = {
     GUTENBERG: "Gutenberg", **WIKIS, ARCHIVE: "Internet Archive",
-    "arxiv": "arXiv", "epmc": "Europe PMC", "openalex": "OpenAlex", "hn": "Hacker News", FEEDS: "Feeds",
+    "arxiv": "arXiv", "epmc": "Europe PMC", "hn": "Hacker News", FEEDS: "Feeds",
 }
 NAMES = {**SEARCHABLE, WEB: "Web"}
 # The filters each source understands; see query.unsupported.
@@ -46,7 +46,6 @@ SUPPORTED = {
     ARCHIVE: ("dates", "lang", "sort", "fields", "exclusion"),
     "arxiv": ("dates", "sort", "fields", "exclusion"),
     "epmc": ("dates", "lang", "sort", "fields", "exclusion"),
-    "openalex": ("dates", "lang", "sort", "fields", "exclusion"),
     "hn": ("dates", "sort", "fields", "exclusion"),
     FEEDS: ("dates", "sort", "fields", "exclusion"),
 }
@@ -85,7 +84,7 @@ def search(
         warn(f"{NAMES[source]} cannot filter by {', '.join(ignored)}; ignored")
     if source == FEEDS:
         return feeds.latest(subscriptions or [], query, tick, warn)
-    if not query.words and not (source in ("arxiv", "epmc", "openalex", ARCHIVE) and not query.empty) and source not in ALWAYS_LISTED:
+    if not query.words and not (source in ("arxiv", "epmc", ARCHIVE) and not query.empty) and source not in ALWAYS_LISTED:
         return []
     with net.client() as http:
         if source in WIKIS:
@@ -94,7 +93,7 @@ def search(
             return _search_archive(http, query, tick)
         searches = {
             "arxiv": papers.search_arxiv, "epmc": papers.search_epmc,
-            "openalex": papers.search_openalex, "hn": news.search,
+            "hn": news.search,
         }
         if source in searches:
             return searches[source](http, query, tick)
@@ -225,8 +224,6 @@ def fetch(book: Book, dest: Path, progress: Progress | None = None) -> Path:
             content = f"{book.title}\n\n{papers.arxiv_text(http, book.key, progress, tick)}"
         elif book.source == "epmc":
             content = papers.epmc_text(http, book.key, tick)
-        elif book.source == "openalex":
-            content = papers.openalex_text(http, book.key, progress, tick)
         elif book.source == "hn":
             content = news.fetch_text(http, book.key, progress, tick)
         elif book.source == WEB:
@@ -360,6 +357,11 @@ def normalise_url(value: str) -> str:
     return value
 
 
+def _doi(doi: str) -> tuple[str, str]:
+    match = re.fullmatch(rf"(?i)10\.48550/arxiv\.({papers.ARXIV_ID.pattern})", doi)
+    return ("arxiv", match.group(1)) if match else ("doi", doi)
+
+
 def recognise(value: str) -> tuple[str, str] | None:
     """The (source, key) of an address that a source handles better than the web."""
     value = value.strip()
@@ -368,7 +370,7 @@ def recognise(value: str) -> tuple[str, str] | None:
         return "arxiv", arxiv.group(1)
     bare_doi = re.sub(r"(?i)^doi:\s*", "", value)
     if bare_doi.startswith("10.") and papers.find_doi(bare_doi):
-        return "openalex", papers.find_doi(bare_doi) or ""
+        return _doi(papers.find_doi(bare_doi) or "")
     if re.fullmatch(r"(?i)pmc\d+", value):
         return "epmc", value.upper()
     try:
@@ -379,7 +381,7 @@ def recognise(value: str) -> tuple[str, str] | None:
     path = unquote(parts.path)
     if host in ("doi.org", "dx.doi.org"):
         doi = papers.find_doi(path)
-        return ("openalex", doi) if doi else None
+        return _doi(doi) if doi else None
     if host == "arxiv.org" or host.endswith(".arxiv.org"):
         match = re.match(rf"/(?:abs|pdf|html)/({papers.ARXIV_ID.pattern})", path)
         return ("arxiv", match.group(1)) if match else None
@@ -420,18 +422,22 @@ def open_location(value: str, dest_for: Callable[[int], Path], progress: Progres
         if source in WIKIS:
             return make_book(source, key, key.partition(":")[2], language=key.partition(":")[0])
         with net.client() as http:
-            if source == "openalex":
-                return papers.lookup_doi(http, key, tick)
-            if source == "hn":
+            if source == "doi":
+                found = papers.lookup_doi(http, key, tick)
+                if found:
+                    return found
+                value = f"https://doi.org/{key}"  # the publisher's page, then
+            elif source == "hn":
                 return news.story_book(news.get_item(http, key, tick), key)
-            if source == ARCHIVE:
+            elif source == ARCHIVE:
                 meta = remote.get_json(http, f"https://archive.org/metadata/{quote(key, safe='')}/metadata", tick=tick)
                 meta = meta.get("result") or {}
                 return make_book(ARCHIVE, key, _joined(meta.get("title")) or key, authors=_joined(meta.get("creator")))
-            found = {"arxiv": papers.search_arxiv, "epmc": papers.search_epmc}[source](http, key, tick)
-        if not found:
-            raise BookNotAvailable(key)
-        return found[0]
+            else:
+                books = {"arxiv": papers.search_arxiv, "epmc": papers.search_epmc}[source](http, key, tick)
+                if not books:
+                    raise BookNotAvailable(key)
+                return books[0]
     url = normalise_url(value)
     document = net.get_document(url, progress)
     extracted = documents.extract(document, tick)

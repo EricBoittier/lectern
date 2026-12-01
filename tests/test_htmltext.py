@@ -43,8 +43,8 @@ def test_tables_become_rows():
 
 def test_math_uses_tex_once():
     annotation = '<annotation encoding="application/x-tex">{\\displaystyle E=mc^{2}}</annotation>'
-    assert blocks(f"<p>So <math><mi>E</mi>{annotation}</math>.</p>") == ["So E=mc^{2}."]
-    assert blocks('<p><math alttext="{\\displaystyle x}"><mi>x</mi></math></p>') == ["x"]
+    assert blocks(f"<p>So <math><mi>E</mi>{annotation}</math>.</p>") == ["So E = mc²."]
+    assert blocks('<p><math alttext="{\\displaystyle x}"><mi>x</mi></math></p>') == ["  x"]
 
 
 def test_subpages_in_order_without_repeats():

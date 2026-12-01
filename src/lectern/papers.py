@@ -1,16 +1,15 @@
-"""Scientific papers: arXiv, Europe PMC and, through OpenAlex, any DOI."""
+"""Scientific papers: arXiv and Europe PMC."""
 
 from __future__ import annotations
 
-import os
 import re
 from html import escape
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 import httpx
 from lxml import html as lxml_html
 
-from lectern import documents, htmltext, net, remote
+from lectern import documents, htmltext, mathml, net, remote
 from lectern import query as queries
 from lectern.catalog import Book
 from lectern.documents import local
@@ -20,13 +19,9 @@ from lectern.remote import MAX_SEARCH_WAIT, SEARCH_LIMIT, Tick, make_book, no_ti
 
 ARXIV_API = "https://export.arxiv.org/api/query"
 EPMC_API = "https://www.ebi.ac.uk/europepmc/webservices/rest"
-OPENALEX_API = "https://api.openalex.org/works"
-OPENALEX_FIELDS = "id,doi,title,ids,authorships,publication_date,open_access,best_oa_location,locations,abstract_inverted_index"
 
 DOI = re.compile(r"\b10\.\d{4,9}/[^\s\"<>?#]+")
 ARXIV_ID = re.compile(r"(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?")
-# Below this many characters a web page is probably just the abstract.
-MIN_FULL_TEXT = 6000
 
 
 def find_doi(value: str) -> str | None:
@@ -129,7 +124,10 @@ def search_epmc(http: httpx.Client, query: str | Query, tick: Tick = no_tick) ->
     params = {"query": terms, "format": "json", "pageSize": str(SEARCH_LIMIT), "resultType": "core"}
     if query.sort in ("new", "old"):
         params["sort"] = "FIRST_PDATE_D " + ("desc" if query.sort == "new" else "asc")
-    data = remote.get_json(http, f"{EPMC_API}/search", params, tick, MAX_SEARCH_WAIT)
+    return _epmc_books(remote.get_json(http, f"{EPMC_API}/search", params, tick, MAX_SEARCH_WAIT))
+
+
+def _epmc_books(data: dict) -> list[Book]:
     return [
         make_book(
             "epmc", paper["pmcid"], paper.get("title", ""), authors=paper.get("authorString", ""),
@@ -179,8 +177,18 @@ def jats_text(data: bytes) -> str:
             out.append(escape(_tex(element.text or "")))
         elif name in ("inline-formula", "disp-formula"):
             tex = [e for e in element.iter() if local(e) == "tex-math"]
-            body = _tex(tex[0].text or "") if tex else " ".join("".join(element.itertext()).split())
-            out.append(f" {escape(body)} " if name == "inline-formula" else f"<p>{escape(body)}</p>")
+            if tex:
+                source = escape(_tex(tex[0].text or ""), quote=True)
+                display = "" if name == "inline-formula" else ' display="block"'
+                out.append(f'<math alttext="{source}"{display}></math>')
+            elif any(local(e) == "math" for e in element.iter()):
+                formula = next(e for e in element.iter() if local(e) == "math")
+                source = escape(mathml.to_tex(mathml.from_element(formula)), quote=True)
+                display = "" if name == "inline-formula" else ' display="block"'
+                out.append(f'<math alttext="{source}"{display}></math>')
+            else:
+                body = escape(" ".join("".join(element.itertext()).split()))
+                out.append(f" {body} " if name == "inline-formula" else f"<p>{body}</p>")
         elif name == "break":
             out.append("<br>")
         elif name == "ref-list":
@@ -245,127 +253,11 @@ def _tex(source: str) -> str:
     return " ".join((match.group(1) if match else source).split()).strip("$ ")
 
 
-# -- OpenAlex --------------------------------------------------------------
+# -- DOI --------------------------------------------------------------------
 
 
-def _openalex_params(**params: str) -> dict[str, str]:
-    key = os.environ.get("OPENALEX_API_KEY")
-    if key:
-        params["api_key"] = key
-    return params
-
-
-def _openalex_book(work: dict) -> Book:
-    doi = (work.get("doi") or "").removeprefix("https://doi.org/")
-    key = doi or work["id"].rpartition("/")[2]
-    access = work.get("open_access") or {}
-    return make_book(
-        "openalex", key, work.get("title") or key,
-        authors="; ".join((a.get("author") or {}).get("display_name") or "" for a in (work.get("authorships") or [])[:12]),
-        subjects="" if access.get("is_oa", True) else "no free copy known",
-        issued=work.get("publication_date") or "",
-        summary=_abstract(work.get("abstract_inverted_index")),
-    )
-
-
-def search_openalex(http: httpx.Client, query: str | Query, tick: Tick = no_tick) -> list[Book]:
-    query = queries.parse(query)
-    doi = find_doi(query.raw)
-    if doi:
-        return [_openalex_book(_openalex_work(http, doi, tick, MAX_SEARCH_WAIT))]
-    words, filters = [], ["is_oa:true"]
-    for term in query.terms:
-        content = f'"{term.text}"' if term.phrase else term.text
-        name = {"title": "title.search", "author": "raw_author_name.search", "subject": "abstract.search"}.get(term.field)
-        if name and not term.negated:
-            filters.append(f"{name}:{content}")
-        else:
-            words.append(f"NOT {content}" if term.negated else content)
-    if query.after:
-        filters.append(f"from_publication_date:{query.after.isoformat()}")
-    if query.before:
-        filters.append(f"to_publication_date:{query.before.isoformat()}")
-    if query.language:
-        filters.append(f"language:{query.language}")
-    params = _openalex_params(
-        filter=",".join(filters), per_page=str(SEARCH_LIMIT),
-        select="id,doi,title,authorships,publication_date,open_access,abstract_inverted_index",
-    )
-    if words:
-        params["search"] = " ".join(words)
-    if query.sort in ("new", "old"):
-        params["sort"] = "publication_date:" + ("desc" if query.sort == "new" else "asc")
-    elif not words:
-        params["sort"] = "cited_by_count:desc"
-    data = remote.get_json(http, OPENALEX_API, params, tick, MAX_SEARCH_WAIT)
-    return [_openalex_book(work) for work in data.get("results", [])]
-
-
-def _openalex_work(http: httpx.Client, key: str, tick: Tick = no_tick, max_wait: float = remote.MAX_WAIT) -> dict:
-    name = f"doi:{quote(key, safe='/')}" if key.startswith("10.") else quote(key, safe="")
-    try:
-        return remote.get_json(http, f"{OPENALEX_API}/{name}", _openalex_params(select=OPENALEX_FIELDS), tick, max_wait)
-    except httpx.HTTPStatusError as exc:
-        if exc.response.status_code == 404:
-            raise BookNotAvailable(key) from exc
-        raise
-
-
-def lookup_doi(http: httpx.Client, doi: str, tick: Tick = no_tick) -> Book:
-    return _openalex_book(_openalex_work(http, doi, tick, MAX_SEARCH_WAIT))
-
-
-def copies(work: dict) -> list[tuple[str, str]]:
-    """Free copies of a work as (kind, key), the most readable ones first."""
-    ids = work.get("ids") or {}
-    found: dict[tuple[str, str], None] = {}
-    locations = [work.get("best_oa_location")] + (work.get("locations") or [])
-    locations = [place for place in locations if place and place.get("is_oa")]
-    urls = [u for place in locations for u in (place.get("pdf_url"), place.get("landing_page_url")) if u]
-    pmc = re.search(r"articles/(?:PMC)?(\d+)", ids.get("pmcid") or "")
-    if pmc:
-        found["epmc", f"PMC{pmc.group(1)}"] = None
-    for url in [ids.get("arxiv") or "", *urls]:
-        match = re.search(rf"arxiv\.org/(?:abs|pdf|html)/({ARXIV_ID.pattern})", url)
-        if match:
-            found["arxiv", match.group(1)] = None
-    for url in urls:
-        if urlsplit(url).scheme in ("http", "https") and "arxiv.org/" not in url:
-            found["web", url] = None
-    return list(found)
-
-
-def openalex_text(http: httpx.Client, key: str, progress: Progress | None = None, tick: Tick = no_tick) -> str:
-    """The best free copy that can actually be read, else the abstract."""
-    work = _openalex_work(http, key, tick)
-    tried: list[str] = []
-    short = ""
-    for kind, where in copies(work)[:8]:
-        tick()
-        try:
-            if kind == "epmc":
-                content = epmc_text(http, where, tick)
-            elif kind == "arxiv":
-                content = arxiv_text(http, where, progress, tick)
-            else:
-                content = documents.extract(net.get_document(where, progress, http), tick).content
-        except (httpx.HTTPError, httpx.InvalidURL, BookNotAvailable, documents.IsFeed, net.TooLarge) as exc:
-            reason = "no readable text" if isinstance(exc, (BookNotAvailable, documents.IsFeed)) else net.describe(exc)
-            tried.append(f"{where} ({reason})")
-            continue
-        if len(content) >= MIN_FULL_TEXT or kind != "web":
-            return f"{content}\n\n[Copy: {where}]\n"
-        tried.append(f"{where} (only a short page)")
-        short = max(short, content, key=len)
-    abstract = _abstract(work.get("abstract_inverted_index"))
-    if not abstract and not short:
-        raise BookNotAvailable(key)
-    note = "No free full text could be read; this is all there is."
-    if tried:
-        note += "\n\nTried:\n\n" + "\n".join(f"  • {item}" for item in tried)
-    return f"{work.get('title') or key}\n\n{abstract or short}\n\n{note}\n\n[https://doi.org/{key}]\n"
-
-
-def _abstract(index: dict | None) -> str:
-    places = sorted((place, word) for word, where in (index or {}).items() for place in where)
-    return " ".join(word for _, word in places)
+def lookup_doi(http: httpx.Client, doi: str, tick: Tick = no_tick) -> Book | None:
+    """The open-access paper with a DOI, if Europe PMC has its full text."""
+    params = {"query": f'DOI:"{doi}" AND OPEN_ACCESS:y AND IN_EPMC:y', "format": "json", "pageSize": "1", "resultType": "core"}
+    books = _epmc_books(remote.get_json(http, f"{EPMC_API}/search", params, tick, MAX_SEARCH_WAIT))
+    return books[0] if books else None

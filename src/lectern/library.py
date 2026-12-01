@@ -82,7 +82,8 @@ def grep(books: list[Book], needle: str, tick: Callable[[], None] = lambda: None
     sensitive = query.smartcase(needle)
     if not sensitive:
         parts = [part.lower() for part in parts]
-    words = [word for part in parts for word in part.split()]
+    # formulas are written differently in the file, so only plain words can rule it out
+    words = [word for part in parts for word in part.split() if word.isascii() and word.isalnum()]
     count = 0
     for book in books:
         tick()
