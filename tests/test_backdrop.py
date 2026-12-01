@@ -74,7 +74,7 @@ def test_kitty_sequences(tmp_path, monkeypatch):
 
 def test_images_in_html():
     page = b"""<html><head><meta property="og:image" content="/top.jpg"></head><body><img src="/logo.png">
-    <img src="tiny.jpg" width="20"><p>""" + b"word " * 100 + b"""</p><img src="//upload.wikimedia.org/w/thumb/a/ab/F.jpg/220px-F.jpg" width="220">
+    <img src="tiny.jpg" width="20"><p>""" + b"word " * 100 + b"""</p><img src="//upload.wikimedia.org/w/thumb/a/ab/F.jpg/220px-F.jpg?utm_source=x" width="220">
     <p>""" + b"word " * 100 + b"""</p><img data-src="late.jpg" src="data:x"><img src="javascript:x"></body></html>"""
     images = pageimages.in_html(page, "https://x.example/a/")
     assert [i.urls[0] for i in images] == [

@@ -1,6 +1,6 @@
 # Gutenberg TUI — design
 
-> The app has since grown beyond this spec: mirrors of gutenberg.org, Wikimedia
+> The app, now called Lectern, has grown beyond this spec: mirrors, Wikimedia
 > wikis and the Internet Archive are supported. See the README.
 
 A terminal application for browsing, searching and reading Project Gutenberg

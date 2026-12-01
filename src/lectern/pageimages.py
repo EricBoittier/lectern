@@ -20,7 +20,7 @@ MAX_IMAGES = 24
 MAX_BYTES = 12_000_000
 MIN_SIZE = (200, 140)
 _UNLIKELY = re.compile(r"icon|logo|sprite|avatar|badge|button|pixel|spacer|emoji|\.svg|\.gif|^data:", re.I)
-_WIKI_THUMB = re.compile(r"(//upload\.wikimedia\.org/.+/thumb/.+/)\d+(px-[^/]+)$")
+_WIKI_THUMB = re.compile(r"(//(?:upload|thumb)\.wikimedia\.org/.+/thumb/.+/)\d+(px-[^/?]+)(?:\?.*)?$")
 
 
 @dataclass(frozen=True)
