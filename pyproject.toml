@@ -1,10 +1,11 @@
 [project]
 name = "lectern"
-version = "0.2.0"
+version = "0.3.0"
 description = "Search, read and annotate texts in the terminal"
 readme = "README.md"
 authors = [
-    { name = "Simon Tjell", email = "simon@simplesystemer.dk" }
+    { name = "Simon Tjell", email = "simon@simplesystemer.dk" },  # gutenberg-tui, the original
+    { name = "Eric Boittier" },
 ]
 requires-python = ">=3.12"
 dependencies = [

@@ -178,3 +178,16 @@ async def test_fast_typing_loses_no_keys(app):
             app.post_message(e.Key(key, " " if key == "space" else key))
         await pilot.pause(0.5)
         assert type(app.screen).__name__ == "PickerScreen"
+
+
+async def test_marking_a_passage_again_changes_it(app):
+    async with app.run_test(size=(110, 30)) as pilot:
+        await open_reader(app, pilot)
+        await pilot.press("v", "enter", "v", "2")
+        await pilot.pause(0.3)
+        await pilot.press("v", "c")
+        await pilot.pause(0.3)
+        await pilot.press("x", "escape")
+        await pilot.pause(0.3)
+        (item,) = app.annotations.list(84)
+        assert item.colour == "green" and item.note == "x"

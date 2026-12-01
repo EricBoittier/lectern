@@ -1,42 +1,56 @@
 # Lectern
 
-Search, read and annotate texts in the terminal: [Project
-Gutenberg](https://www.gutenberg.org), Wikipedia, Wikisource, Wikibooks, the
-[Internet Archive](https://archive.org), arXiv, Europe PMC, OpenAlex, Hacker
-News, RSS feeds and any URL. No account is involved; the app only makes plain
-HTTP GETs. (Formerly gutenberg-tui.)
+A reading desk for the terminal. Search Project Gutenberg, Wikipedia, the
+Internet Archive, arXiv and more from one box, read in comfort, highlight, take
+notes that live in Neovim and Obsidian.
 
-![The app in its earlier form as gutenberg-tui](docs/demo.gif)
+![Searching, highlighting, taking notes and grepping saved texts](docs/demo.gif)
 
-## Install and run
+> **Credit where it is due.** Lectern grew out of
+> [gutenberg-tui](https://github.com/simontjell/gutenberg-tui) by
+> [Simon Tjell](https://github.com/simontjell), written together with Claude
+> Fable 5.1. The catalogue, search, reader and shelf at its heart are theirs.
+> See [Credits](#credits).
 
-Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/).
+## What it does
+
+- **One search box, many sources** — Project Gutenberg, Wikipedia, Wikisource,
+  Wikibooks, the Internet Archive, arXiv, Europe PMC, Hacker News, RSS feeds, and
+  any web page, PDF, EPUB, DOI or arXiv number.
+- **A search language** — phrases, exclusions, fields, dates, authors' lifetimes.
+- **Formulas** — LaTeX and MathML, drawn in kitty and Ghostty, as Unicode elsewhere.
+- **Notes** — highlights in four colours and a notes panel, mirrored both ways to
+  one Markdown file per text.
+- **Familiar hands** — Vim keys, a which-key menu, Telescope-like pickers, Flash
+  jumps.
+- **Good looks** — kitty's colours, translucency, and image backgrounds that keep
+  the text readable.
+- **Offline** — what you have opened stays readable. No account, no tracking; the
+  app only makes plain HTTP GETs.
+
+## Install
+
+Python 3.12+ and [uv](https://docs.astral.sh/uv/):
 
 ```bash
 uv sync
-uv run lectern                  # or ./run.sh
-uv run lectern 1706.03762       # open a URL, DOI or arXiv number directly
+uv run lectern                   # or ./run.sh
+uv run lectern 1706.03762        # open a URL, DOI or arXiv number
+uv tool install .                # puts `lectern` on your PATH
 ```
 
-On first start the app downloads the Gutenberg catalogue (about 6 MB) and indexes
-it; `esc` lets that continue in the background. It is refreshed weekly, or with
-`r`. When gutenberg.org is down, the official pglaf.org mirrors are used.
+The first start downloads the Gutenberg catalogue (6 MB); `esc` lets that go on in
+the background. It is refreshed weekly, or with `r`. When gutenberg.org is down,
+its pglaf.org mirrors are used.
 
-If `uv run lectern` says `No module named 'lectern'`, the repository is probably
-in a folder synced by iCloud, which marks everything in `.venv` as hidden so that
-Python ignores the editable install. Keep the environment elsewhere:
-
-```bash
-rm -rf .venv
-uv venv ~/.local/share/venvs/lectern
-ln -s ~/.local/share/venvs/lectern .venv
-uv sync
-```
+**On macOS, keep the repository out of iCloud** (Documents and Desktop are often
+synced). iCloud marks `.venv` as hidden, which makes Python ignore the editable
+install (`No module named 'lectern'`), and it can duplicate files inside `.git`.
 
 ## Search
 
-Gutenberg is searched as you type, with spelling correction; the other sources
-when you press `enter`. `?` shows this help:
+Gutenberg is searched as you type, with spelling correction; other sources when
+you press `enter`. `?` shows this in the app:
 
 ```
 pride prejudice            every word
@@ -54,95 +68,127 @@ kind:any                   Internet Archive: magazines, comics etc. too
 A warning says when a source cannot use a filter. Gutenberg's dates are release
 dates; use `era:` for when the author lived.
 
-- Wikipedia, Wikisource, Wikibooks: in the language chosen with `l`. Works split
-  into chapter pages are downloaded whole, at most one chapter per second to
-  respect Wikimedia's rate limits (Dracula: 2 minutes).
-- Internet Archive: freely downloadable items with a text, mostly OCR. Comics,
-  magazines, game guides and the like are left out unless you add `kind:any`.
-- arXiv: the HTML version if there is one, else the text of the PDF. Formulas are
-  shown as LaTeX source.
-- Europe PMC: full text of open-access life-science papers.
-- OpenAlex: open-access papers, or look up a DOI; the best free copy that can be
-  read, else the abstract. Set `OPENALEX_API_KEY` to use your own budget.
-- Hacker News: the front page without a query. A story opens with the linked
+- **Wikipedia, Wikisource, Wikibooks** — in the language chosen with `l`. Works
+  split into chapter pages are downloaded whole, at most one per second to respect
+  Wikimedia's limits (Dracula takes two minutes).
+- **Internet Archive** — freely downloadable items with a text, mostly OCR. Comics,
+  magazines, game guides and the like are left out without `kind:any`.
+- **arXiv** — the HTML version if there is one, else the text of the PDF.
+- **Europe PMC** — full text of open-access life-science papers.
+- **Hacker News** — the front page without a query. A story opens with the linked
   article followed by the discussion.
-- Feeds: RSS and Atom, managed with `f`; a site's own address usually works too.
-- `ctrl+o`: any web page, PDF, EPUB, text file, DOI, arXiv number or link to the
-  sites above.
+- **Feeds** — RSS and Atom, managed with `f`; a site's own address usually works.
+- **`ctrl+o`** — anything else. A DOI opens the open-access full text if arXiv or
+  Europe PMC has it, else the publisher's page.
 
 ## Keys
 
-Lists
+**Lists**
 
 - `enter` read, `a` add to shelf, `i` details, `p` preview
 - `ctrl+t` `t` `T` switch source, `/` search, `?` search help
 - `ctrl+o` open anything, `f` feeds, `b` browse Gutenberg, `s` shelf
 - `l` wiki language, `,` settings, `r` refresh the catalogue, `q` quit
 
-Reader
+**Reader**
 
 - `j` `k` line, `ctrl+d` `ctrl+u` half page, `ctrl+f` `b` page, `g` `G` ends
 - `/` search (smartcase), `n` `N` matches, `esc` clears the search
 - `s` jump: two characters, then a label; `o` outline
-- `v` select: first at a sentence; `v` or `space` anchors, then `h` `j` `k` `l`
-  `{` `}` move, `V` takes the paragraph, `o` swaps ends. `enter` highlights, `1`
-  to `4` with a colour, `c` adds a note, `y` copies. Dragging the mouse selects too.
+- `v` select, at first a sentence; `v` or `space` anchors, then `h` `j` `k` `l` `{`
+  `}` move, `V` takes the paragraph, `o` swaps ends. `enter` highlights, `1`–`4` with
+  a colour, `c` adds a note, `y` copies. Dragging the mouse selects too.
 - `c` note on this paragraph, `[` `]` previous/next highlight
-- `m` notes panel (`enter` jump, `e` edit, `x` colour, `d` delete);
-  `ctrl+h` `ctrl+l` move between text and panel, `alt+h` `alt+l` resize it
+- `m` notes panel (`enter` jump, `e` edit, `x` colour, `d` delete); `ctrl+h` `ctrl+l`
+  move between text and panel, `alt+h` `alt+l` resize it
 - `e` notes in the editor, `E` the text in the editor, `O` open in Obsidian
 - `a` shelf, `i` details, `r` download again, `q` back
 
-Space opens a menu
+**Space opens a menu**
 
-- `space f` find: `f` saved texts, `g` grep them, `w` grep the selection, `r`
-  recent, `n` notes, `t` TODOs in notes, `.` resume the last search
-- `space b` background: `t` translucent, `i` image, `p` images of the page, `n`
-  next page image, `+` `-` stronger/fainter, `o` off
-- `space w r` restores the last text, `space x s` is the outline
+- `space f` find: `f` saved texts, `g` grep them, `w` grep the selection, `r` recent,
+  `n` notes, `t` TODOs in notes, `.` resume the last search
+- `space b` background: `t` translucent, `i` image, `p` images of the page, `n` next
+  page image, `+` `-` stronger/fainter, `o` off
+- `space x` text: `s` outline, `f` formulas as pictures or text
+- `space w r` restore the last text
 
-Pickers understand fzf's syntax (`'exact ^prefix suffix$ !not`) and preview the
-selection; `ctrl+n` `ctrl+p` move, `ctrl+d` `ctrl+u` scroll the preview.
+Pickers understand fzf's syntax (`'exact ^prefix suffix$ !not`); `ctrl+n` `ctrl+p`
+move, `ctrl+d` `ctrl+u` scroll the preview.
+
+## Formulas
+
+Inline formulas become Unicode (`E = mc²`, `∑ᵢ₌₁ⁿ xᵢ ∈ ℝᵈ`). Displayed ones are
+drawn in terminals with kitty's Unicode placeholders, also inside tmux with `set -g
+allow-passthrough on`; everywhere else they are Unicode too. They can be searched,
+highlighted and copied either way. Saved files keep the LaTeX source. Formulas in
+PDFs are not recognised. Texts saved by earlier versions need `r` once.
 
 ## Notes, Neovim and Obsidian
 
-Highlights and notes are mirrored to one Markdown file per text. Choose an
-Obsidian vault with `,`; without one the files are in `notes/` of the data
-directory. Notes can be edited in the app, in Neovim (`e`) or in Obsidian (`O`):
-the text below each quote is read back when the app regains focus. Everything
-outside the two `%% lectern %%` markers is yours and never changed. Deleting a
-quote in the file does not delete the highlight; use `d` in the notes panel.
+Highlights and notes are mirrored to one Markdown file per text. Choose an Obsidian
+vault with `,`; without one the files are in `notes/` of the data directory. Edit
+notes in the app, in Neovim (`e`) or in Obsidian (`O`): the text below each quote is
+read back when the app regains focus. Everything outside the two `%% lectern %%`
+markers is yours and never changed. Deleting a quote in the file does not delete the
+highlight; use `d` in the notes panel.
 
-The editor is `$VISUAL` or `$EDITOR`, else Neovim. `contrib/nvim` is a small
-plugin; with lazy.nvim:
+The editor is `$VISUAL` or `$EDITOR`, else Neovim. `contrib/nvim` is a small plugin;
+with lazy.nvim:
 
 ```lua
-{ dir = "/path/to/this/repository/contrib/nvim", cmd = { "Lectern", "LecternHere" } }
+{ dir = "/path/to/lectern/contrib/nvim", cmd = { "Lectern", "LecternHere" } }
 ```
 
-`:Lectern [url]` opens the reader in a tab, `:LecternHere` the link under the
-cursor. Inside Neovim, `e` opens the note file as a tab of that Neovim. If
-`lectern` is not on your `PATH`, set for example
-`vim.g.lectern_command = { "/path/to/this/repository/run.sh" }`.
+`:Lectern [url]` opens the reader in a tab, `:LecternHere` the link under the cursor.
+Inside Neovim, `e` and `E` open ordinary buffers of that Neovim, so plugins that work
+on buffers and selections work on your texts. If `lectern` is not on your `PATH`, set
+`vim.g.lectern_command = { "/path/to/lectern/run.sh" }`.
 
 ## Appearance
 
-With kitty modes in `~/.config/kitty/.kmode` and `modes/*.conf`, the app wears
-their colours and follows changes. Image backgrounds use kitty's graphics; in
-other terminals, tmux and Neovim the cells behind the text are coloured instead.
-Images are tinted as far as the text needs (contrast 4.5:1 for body text). Set
-`LECTERN_GRAPHICS` to `kitty` or `cells` to choose yourself. "Images of the page"
-works for web pages, feeds, Hacker News, wikis and arXiv HTML, and uses the cover
-for Gutenberg and the Internet Archive.
+With kitty modes in `~/.config/kitty/.kmode` and `modes/*.conf`, the app wears their
+colours and follows changes. Image backgrounds use kitty's graphics; in other
+terminals, tmux and Neovim the cells behind the text are coloured instead. Images are
+tinted as far as body text needs (contrast 4.5:1). "Images of the page" works for web
+pages, feeds, Hacker News, wikis and arXiv HTML, and uses the cover for Gutenberg and
+the Internet Archive. `LECTERN_GRAPHICS=kitty` or `cells` overrides the detection.
 
 ## Data
 
-Everything lives in `~/.local/share/lectern/` on Linux, `~/Library/Application
-Support/lectern/` on macOS, or the directory named by `LECTERN_DATA`. An existing
-`gutenberg-tui` directory keeps being used. Opened texts can be read offline.
+`~/.local/share/lectern/` on Linux, `~/Library/Application Support/lectern/` on
+macOS, or the directory named by `LECTERN_DATA`. An existing `gutenberg-tui`
+directory keeps being used.
 
 ## Development
 
 ```bash
 uv run pytest
+uv run python docs/make-demo-gif.py /tmp/lectern-demo   # needs a catalogue there
 ```
+
+`docs/superpowers/specs/` holds the original design of gutenberg-tui.
+
+## Credits
+
+- **[Simon Tjell](https://github.com/simontjell)** created
+  [gutenberg-tui](https://github.com/simontjell/gutenberg-tui), with **Claude Fable
+  5.1** as co-author of every commit: the design, the catalogue and its full-text
+  search, the reader, the shelf and browsing.
+- **[Eric Boittier](https://github.com/EricBoittier)** turned it into Lectern, with
+  **Claude Opus 5.5** as co-author.
+- Texts come from [Project Gutenberg](https://www.gutenberg.org), the
+  [Wikimedia](https://www.wikimedia.org) projects, the
+  [Internet Archive](https://archive.org), [arXiv](https://arxiv.org),
+  [Europe PMC](https://europepmc.org) and [Hacker News](https://news.ycombinator.com)
+  (search by [Algolia](https://hn.algolia.com)). Thank you to arXiv for use of its
+  open access interoperability.
+- Built with [Textual](https://textual.textualize.io),
+  [httpx](https://www.python-httpx.org), [lxml](https://lxml.de),
+  [trafilatura](https://trafilatura.readthedocs.io),
+  [pypdf](https://pypdf.readthedocs.io), [Pillow](https://python-pillow.github.io),
+  [ziamath](https://ziamath.readthedocs.io), [resvg](https://github.com/linebender/resvg)
+  and [pylatexenc](https://pylatexenc.readthedocs.io).
+
+gutenberg-tui carries no licence, so none is granted here either; ask its author
+before reusing the code.

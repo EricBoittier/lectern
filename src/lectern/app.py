@@ -1313,11 +1313,21 @@ class ReaderScreen(Screen):
         self._refresh_notes(select=result)
         return result
 
-    def _annotate(self, start, end, quote: str, colour: str = COLOURS[0]) -> Annotation:
+    def _annotate(self, start, end, quote: str, colour: str = "") -> Annotation:
         app = self.app
         assert isinstance(app, LecternApp)
         app.keep(self.book)
-        new = self._change_notes(lambda store: store.add(self.book.id, start, end, quote, colour))
+
+        def change(store: Annotations) -> int:
+            for item in self.highlights:
+                same = (item.paragraph, item.start) == start and (item.end_paragraph, item.end) == end
+                if quote and same:  # marked before: change that
+                    if colour:
+                        store.set_colour(item.id, colour)
+                    return item.id
+            return store.add(self.book.id, start, end, quote, colour or COLOURS[0])
+
+        new = self._change_notes(change)
         return next(item for item in app.annotations.list(self.book.id) if item.id == new)
 
     @on(BookView.SelectionChanged)
@@ -1330,7 +1340,7 @@ class ReaderScreen(Screen):
             self.app.copy_to_clipboard(event.quote)
             self.notify(f"Copied {len(event.quote):,} characters")
             return
-        item = self._annotate(event.start, event.end, event.quote, event.colour)
+        item = self._annotate(event.start, event.end, event.quote, event.colour if event.action == "highlight" else "")
         if event.action == "note":
             self.panel.edit(item)
 
@@ -2009,7 +2019,7 @@ class LecternApp(App[None]):
     def highlight_words(self, out: Text) -> None:
         prompt = self._last_picker[1] if self._last_picker else ""
         words = [prompt[1:-1]] if len(prompt) > 2 and prompt[0] == prompt[-1] == '"' else prompt.split()
-        for word in words:
+        for word in (word for word in words if len(word) > 1):
             out.highlight_regex(("" if queries.smartcase(prompt) else "(?i)") + re.escape(word), "black on #f2d86b")
 
     def action_grep_word(self) -> None:
