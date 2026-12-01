@@ -9,6 +9,7 @@
     after:2020  before:2024-06
     era:1800..1850             the author was alive then (Gutenberg only)
     sort:new  sort:old  sort:title
+    kind:any                   Internet Archive: magazines, comics etc. too
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from datetime import date, timedelta
 
 FIELDS = ("title", "author", "subject")
 SORTS = ("relevance", "new", "old", "title")
-_KEYS = "|".join((*FIELDS, "lang", "date", "year", "after", "before", "era", "sort"))
+_KEYS = "|".join((*FIELDS, "lang", "date", "year", "after", "before", "era", "sort", "kind"))
 _TOKEN = re.compile(rf"(?P<neg>[-!](?=\S))?(?:(?P<key>{_KEYS}):)?(?:\"(?P<phrase>[^\"]*)\"|(?P<word>\S+))", re.I)
 _AGO = {"d": 1, "w": 7, "m": 30, "y": 365}
 
@@ -51,6 +52,7 @@ class Query:
     era: tuple[int, int] | None = None
     language: str = ""
     sort: str = "relevance"
+    kind: str = ""
 
     @property
     def positive(self) -> list[Term]:
@@ -139,7 +141,7 @@ def parse(raw: str | Query, today: date | None = None) -> Query:
     terms: list[Term] = []
     after = before = None
     era = None
-    language, sort = "", "relevance"
+    language, sort, kind = "", "relevance", ""
     for match in _TOKEN.finditer(raw):
         if re.fullmatch(rf"(?:{_KEYS}):", match.group(0), re.I):
             continue  # a filter still being typed
@@ -163,6 +165,8 @@ def parse(raw: str | Query, today: date | None = None) -> Query:
                 raise QueryError(f"“{value}” is out of range") from None
         elif key == "era":
             era = _era(value)
+        elif key == "kind":
+            kind = value.lower()
         elif key == "lang":
             language = re.sub(r"[^a-z-]", "", value.lower())
         elif key == "sort":
@@ -171,7 +175,7 @@ def parse(raw: str | Query, today: date | None = None) -> Query:
             sort = value.lower()
     if after and before and after > before:
         raise QueryError("the dates exclude everything")
-    return Query(raw, tuple(terms), after, before, era, language, sort)
+    return Query(raw, tuple(terms), after, before, era, language, sort, kind)
 
 
 def unsupported(query: Query, *supported: str) -> list[str]:

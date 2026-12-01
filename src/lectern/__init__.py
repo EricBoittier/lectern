@@ -9,4 +9,8 @@ def main() -> None:
     arguments = parser.parse_args()
     from lectern.app import LecternApp
 
-    LecternApp(location=arguments.location).run()
+    app = LecternApp(location=arguments.location)
+    try:
+        app.run()
+    finally:
+        app.forget_backdrop()

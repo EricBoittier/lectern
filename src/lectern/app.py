@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 import sqlite3
 import subprocess
+import sys
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Callable
@@ -34,7 +36,10 @@ from textual.widgets import (
 from textual.widgets.option_list import Option
 from textual.worker import get_current_worker
 
-from lectern import documents, editor, feeds, gutenberg, leader, library, net, notes, paths, preview, sources, text, theme
+from lectern import (
+    activity, backdrop, documents, editor, feeds, gutenberg, leader, library, net, notes, pageimages, paths, preview, sources, text,
+    theme,
+)
 from lectern import query as queries
 from lectern.annotations import COLOURS, Annotation, Annotations, reanchor, span_text
 from lectern.bookview import BookView
@@ -49,6 +54,29 @@ CATALOG_MAX_AGE = timedelta(days=7)
 # --------------------------------------------------------------------------
 # Widgets
 # --------------------------------------------------------------------------
+
+
+class ActivityBar(Static):
+    """Says what the app is waiting for."""
+
+    DEFAULT_CSS = """
+    ActivityBar { height: 1; padding: 0 2; color: $accent; text-style: bold; }
+    """
+
+    def __init__(self) -> None:
+        super().__init__("", markup=False)
+        self._shown = ""
+
+    def on_mount(self) -> None:
+        self.set_interval(0.1, self._tick)
+
+    def _tick(self) -> None:
+        app = self.app
+        assert isinstance(app, LecternApp)
+        line = app.activities.line()
+        if line != self._shown:
+            self._shown = line
+            self.update(line)
 
 
 class BookList(OptionList):
@@ -81,6 +109,11 @@ class BookList(OptionList):
         self.add_options(options)
         if books:
             self.highlighted = 0
+
+    def show_message(self, message: str) -> None:
+        """Show a line instead of books."""
+        self.set_books([])
+        self.add_option(Option(Text(message, style="italic dim"), disabled=True))
 
     @property
     def current(self) -> Book | None:
@@ -156,7 +189,8 @@ class PreviewPane(VerticalScroll):
     @work(thread=True, exclusive=True, group="preview-fetch")
     def fetch(self, book: Book) -> None:
         try:
-            content = preview.render(book, preview.intro(book))
+            with self.app.activities.run("Loading the preview", quiet=True):  # type: ignore[attr-defined]
+                content = preview.render(book, preview.intro(book))
         except Exception:  # a preview is a bonus
             return
         self.app.call_from_thread(self._loaded, book, content)
@@ -439,14 +473,16 @@ class OpenScreen(ModalScreen[str | None]):
     }
     """
 
-    def __init__(self, prompt: str) -> None:
+    def __init__(self, prompt: str, placeholder: str = "https://…", value: str = "") -> None:
         super().__init__()
         self.prompt = prompt
+        self.placeholder = placeholder
+        self.value = value
 
     def compose(self) -> ComposeResult:
         with Vertical():
             yield Label(self.prompt)
-            yield Input(placeholder="https://…", id="address")
+            yield Input(self.value, placeholder=self.placeholder, id="address")
 
     @on(Input.Submitted)
     def _on_submitted(self, event: Input.Submitted) -> None:
@@ -472,6 +508,7 @@ class FeedsScreen(Screen):
     def compose(self) -> ComposeResult:
         yield Header()
         yield OptionList(id="feeds")
+        yield ActivityBar()
         yield Footer()
 
     def on_mount(self) -> None:
@@ -500,7 +537,8 @@ class FeedsScreen(Screen):
     @work(thread=True, exclusive=True)
     def subscribe(self, url: str) -> None:
         try:
-            feed = feeds.subscribe(sources.normalise_url(url))
+            with self.app.activities.run(f"Looking for a feed at {url}"):  # type: ignore[attr-defined]
+                feed = feeds.subscribe(sources.normalise_url(url))
         except Exception as exc:
             self.app.call_from_thread(self._subscribed, None, net.describe(exc))
         else:
@@ -553,6 +591,7 @@ class MainScreen(BookActions):
 
     SEARCH_DELAY = 0.15
     SWITCH_DELAY = 0.6
+    CACHE_SECONDS = 300
 
     def __init__(self) -> None:
         super().__init__()
@@ -572,6 +611,7 @@ class MainScreen(BookActions):
         with Horizontal(classes="with-preview"):
             yield BookList(id="results")
             yield PreviewPane()
+        yield ActivityBar()
         yield Footer()
 
     def on_mount(self) -> None:
@@ -605,7 +645,12 @@ class MainScreen(BookActions):
                 self.query_one(BookList).set_books([])
                 self.sub_title = f"{name} — no subscriptions yet; press f in the list to add one"
                 return
+            cached = app.found.get((self.source, query.raw.strip(), app.wiki_language, tuple(subscriptions)))
+            if cached and time.monotonic() - cached[0] < self.CACHE_SECONDS:
+                self._show_online(self._request, cached[1], f"{name} — {len(cached[1])} results")
+                return
             self.sub_title = f"{name} — loading…" if query.empty else f"{name} — searching…"
+            self.query_one(BookList).show_message(f"Searching {name}…")
             self.search_online(self._request, self.source, query, app.wiki_language, subscriptions, name)
             return
         books = app.catalog.search(query)
@@ -630,19 +675,31 @@ class MainScreen(BookActions):
         def warn(message: str) -> None:
             self.app.call_from_thread(self.app.notify, message, severity="warning", timeout=8)
 
+        started = time.monotonic()
         try:
-            books = sources.search(source, query, language, tick, subscriptions, warn)
+            with self.app.activities.run(f"Searching {name}"):  # type: ignore[attr-defined]
+                books = sources.search(source, query, language, tick, subscriptions, warn)
         except net.Cancelled:
             return
         except Exception as exc:
             self.app.call_from_thread(self._show_online, request, [], f"{name} — search failed: {net.describe(exc)}")
             return
         more = "+" if len(books) >= sources.SEARCH_LIMIT else ""
-        self.app.call_from_thread(self._show_online, request, books, f"{name} — {len(books)}{more} results")
+        key = (source, query.raw.strip(), language, tuple(subscriptions))
+        took = f" in {time.monotonic() - started:.1f} s"
+        self.app.call_from_thread(self._show_online, request, books, f"{name} — {len(books)}{more} results{took}", key)
 
-    def _show_online(self, request: int, books: list[Book], status: str) -> None:
+    def _show_online(self, request: int, books: list[Book], status: str, key: tuple | None = None) -> None:
+        if key:
+            found = self.app.found  # type: ignore[attr-defined]
+            found[key] = (time.monotonic(), books)
+            while len(found) > 50:
+                del found[next(iter(found))]
         if request == self._request and self.is_attached:
-            self.query_one(BookList).set_books(books)
+            results = self.query_one(BookList)
+            results.set_books(books)
+            if not books:
+                results.show_message("Nothing found" if "failed" not in status else "The search failed; enter in the search box tries again")
             self.sub_title = status
             for pane in self.query(PreviewPane):
                 pane.show(self.current_book())
@@ -782,6 +839,7 @@ class BrowseScreen(BookActions):
                 with TabPane("Languages", id="langs"):
                     yield OptionList(id="categories-langs")
             yield BookList(id="results")
+        yield ActivityBar()
         yield Footer()
 
     def on_mount(self) -> None:
@@ -848,6 +906,7 @@ class ShelfScreen(BookActions):
             yield BookList(id="results")
             yield PreviewPane()
         yield Static("Your shelf is empty. Press a on a book to add it.", classes="empty", id="empty")
+        yield ActivityBar()
         yield Footer()
 
     def on_mount(self) -> None:
@@ -928,7 +987,8 @@ class ReaderScreen(Screen):
     ReaderScreen #page { width: 1fr; height: 1fr; align-horizontal: center; }
     ReaderScreen #search { display: none; }
     ReaderScreen #search.visible { display: block; }
-    ReaderScreen LoadingIndicator { height: 1fr; }
+    ReaderScreen LoadingIndicator { height: 2fr; }
+    ReaderScreen #loading-detail { height: 1fr; width: 100%; text-align: center; color: $text-muted; }
     """
 
     def __init__(self, book: Book, paragraph: int | None = None) -> None:
@@ -939,15 +999,23 @@ class ReaderScreen(Screen):
         self.loaded = False
         self.view = BookView(id="view")
         self.highlights: list[Annotation] = []
+        self.page_images: list[pageimages.PageImage] = []
+        self._image_index: int | None = None
+        self._image_pinned = False
+        self._image_timer: Timer | None = None
+        self._busy: activity.Activity | None = None
+        self._busy_timer: Timer | None = None
 
     def compose(self) -> ComposeResult:
         yield Header()
         with Horizontal(id="body"):
             with Vertical(id="page"):
                 yield LoadingIndicator(id="loading")
+                yield Static("", id="loading-detail", markup=False)
                 yield self.view
             yield NotesPanel(id="panel")
         yield Input(placeholder="Search in book… (enter: find, esc: close)", id="search")
+        yield ActivityBar()
         yield Footer()
 
     def on_mount(self) -> None:
@@ -974,7 +1042,11 @@ class ReaderScreen(Screen):
         try:
             if force or not path.exists():
                 app.call_from_thread(self._set_subtitle, "downloading…")
-                sources.fetch(self.book, path, progress)
+                name = sources.NAMES.get(self.book.source, self.book.source)
+                with app.activities.run(f"Getting “{self.book.short_title}” from {name}") as busy:
+                    app.call_from_thread(self._set_busy, busy)
+                    sources.fetch(self.book, path, progress)
+                    busy.detail = "preparing the text"
             raw = gutenberg.read_book(path)
         except net.Cancelled:
             return
@@ -990,6 +1062,20 @@ class ReaderScreen(Screen):
     def _set_subtitle(self, value: str) -> None:
         self.sub_title = value
 
+    def _set_busy(self, busy: activity.Activity) -> None:
+        self._busy = busy
+        self._show_busy()
+        if not self._busy_timer:
+            self._busy_timer = self.set_interval(0.1, self._show_busy)
+
+    def _show_busy(self) -> None:
+        if self.loaded or self._busy is None:
+            if self._busy_timer:
+                self._busy_timer.stop()
+                self._busy_timer = None
+            return
+        self.query_one("#loading-detail", Static).update(f"{self._busy.line()}\n\nesc cancels")
+
     def _fail(self, message: str) -> None:
         self.app.notify(message, severity="error", timeout=8)
         if self.loaded:  # downloading again failed: keep what we have
@@ -1004,6 +1090,7 @@ class ReaderScreen(Screen):
         assert isinstance(app, LecternApp)
         view = self.query_one(BookView)
         self.query_one(LoadingIndicator).display = False
+        self.query_one("#loading-detail").display = False
         view.display = True
         if self.loaded:
             top = view.top_paragraph
@@ -1022,6 +1109,76 @@ class ReaderScreen(Screen):
             self.set_interval(2.0, self._save_position)
         self._pull_notes()
         self._update_status()
+        self.find_page_images()
+
+    # -- images of the page as the background ------------------------------
+
+    def find_page_images(self) -> None:
+        app = self.app
+        assert isinstance(app, LecternApp)
+        if not self.loaded or app.background_mode != "page":
+            return
+        if self.page_images:
+            self._image_index = None
+            self._choose_image()
+        else:
+            app.show_page_image(None)
+            self._look_for_images()
+
+    @work(thread=True, exclusive=True, group="page-images")
+    def _look_for_images(self) -> None:
+        try:
+            with self.app.activities.run("Looking for images", quiet=True):  # type: ignore[attr-defined]
+                images = pageimages.find(self.book)
+        except Exception:  # the images are a bonus
+            images = []
+        self.app.call_from_thread(self._images_found, images)
+
+    def _images_found(self, images: list[pageimages.PageImage]) -> None:
+        if not self.is_attached:
+            return
+        self.page_images = images
+        if images:
+            self._choose_image()
+        else:
+            self.notify("This page has no images for the background", timeout=3)
+
+    def _choose_image(self) -> None:
+        self._image_timer = None
+        if not self._image_pinned:
+            self._use_image(pageimages.at(self.page_images, self.view.percent / 100))
+
+    def _use_image(self, index: int | None) -> None:
+        if index is not None and index != self._image_index:
+            self._image_index = index
+            self._load_image(index)
+
+    @work(thread=True, exclusive=True, group="page-image")
+    def _load_image(self, index: int) -> None:
+        # if an image is unusable, the next one may do
+        worker = get_current_worker()
+        for image in self.page_images[index:] + self.page_images[:index]:
+            if worker.is_cancelled:
+                return
+            try:
+                with self.app.activities.run("Loading an image", quiet=True):  # type: ignore[attr-defined]
+                    path = pageimages.download(image)
+            except OSError:
+                continue
+            if path:
+                self.app.call_from_thread(self._image_loaded, path)
+                return
+
+    def _image_loaded(self, path: Path) -> None:
+        if self.is_attached:
+            self.app.show_page_image(path)  # type: ignore[attr-defined]
+
+    def action_next_page_image(self) -> None:
+        if self.page_images:
+            self._image_pinned = True
+            self._use_image(((self._image_index or 0) + 1) % len(self.page_images))
+        else:
+            self.notify("No images; turn them on with space b p")
 
     def _update_status(self) -> None:
         view = self.query_one(BookView)
@@ -1043,6 +1200,8 @@ class ReaderScreen(Screen):
     @on(BookView.Scrolled)
     def _on_scrolled(self) -> None:
         self._update_status()
+        if self.page_images and not self._image_timer:
+            self._image_timer = self.set_timer(0.6, self._choose_image)
 
     def _save_position(self) -> None:
         app = self.app
@@ -1056,6 +1215,7 @@ class ReaderScreen(Screen):
 
     def on_unmount(self) -> None:
         self._save_position()
+        self.app.show_page_image(None)  # type: ignore[attr-defined]
 
     # -- highlights and notes ----------------------------------------------
 
@@ -1392,7 +1552,12 @@ class ReaderScreen(Screen):
 
 class LecternApp(App[None]):
     TITLE = "Lectern"
-    CSS = "Screen { layers: base leader; }"
+    CSS = """
+    Screen { layers: base leader; }
+    LecternApp.see-through BookList, LecternApp.see-through BookView, LecternApp.see-through #query,
+    LecternApp.see-through BrowseScreen OptionList, LecternApp.see-through FeedsScreen OptionList,
+    LecternApp.see-through NotesPanel OptionList, LecternApp.see-through NoteEditor { background: $background; }
+    """
     BINDINGS = [
         Binding("ctrl+q", "quit", "Quit", show=False, priority=True),
         Binding("space", "leader", "Menu"),
@@ -1409,12 +1574,20 @@ class LecternApp(App[None]):
         self.notes = notes.Notes(self.conn, self.annotations)
         self.location = location
         self.history = library.History(self.conn, self.catalog)
+        self.activities = activity.Activities()
+        self.found: dict[tuple, tuple[float, list[Book]]] = {}  # recent searches
         self._leader: leader.LeaderMenu | None = None
+        self.see_through = backdrop.SeeThrough()
+        self._backdrop_request = 0
+        self._backdrop_file: Path | None = None
+        self._backdrop_timer: Timer | None = None
+        self._page_image: Path | None = None
         self._last_picker: tuple[Callable[[str], None], str] | None = None
 
     def on_mount(self) -> None:
         self._apply_theme()
         self.push_screen(MainScreen())
+        self.update_backdrop()
         if self.catalog.is_empty():
             self.push_screen(CatalogScreen(), self._after_catalog)
         else:
@@ -1442,14 +1615,16 @@ class LecternApp(App[None]):
     def refresh_catalog(self, progress=None, status=None) -> int:
         """Download and import the catalogue. Runs in a worker thread."""
         csv_path = paths.data_dir() / "pg_catalog.csv"
-        gutenberg.fetch_catalog(csv_path, progress)
-        if status:
-            status("Indexing catalogue…")
-        conn = connect(self.db_path)
-        try:
-            return Catalog(conn).import_csv(csv_path)
-        finally:
-            conn.close()
+        with self.activities.run("Refreshing the Gutenberg catalogue") as busy:
+            gutenberg.fetch_catalog(csv_path, progress)
+            busy.detail = "indexing"
+            if status:
+                status("Indexing catalogue…")
+            conn = connect(self.db_path)
+            try:
+                return Catalog(conn).import_csv(csv_path)
+            finally:
+                conn.close()
 
     @work(thread=True, exclusive=True, group="catalog")
     def background_refresh(self) -> None:
@@ -1478,9 +1653,9 @@ class LecternApp(App[None]):
             if worker.is_cancelled:
                 raise net.Cancelled
 
-        self.call_from_thread(self.notify, f"Opening {value}…", timeout=3)
         try:
-            book = sources.open_location(value, paths.book_path, progress)
+            with self.activities.run(f"Opening {value}"):
+                book = sources.open_location(value, paths.book_path, progress)
         except net.Cancelled:
             return
         except net.BookNotAvailable:
@@ -1516,6 +1691,165 @@ class LecternApp(App[None]):
             if self.theme == theme.NAME:
                 self.refresh_css(animate=False)
             self.theme = theme.NAME
+            self.update_backdrop()
+
+    # -- backdrop ----------------------------------------------------------
+
+    def get_line_filters(self):
+        filters = list(super().get_line_filters())
+        # last, as another filter gives the default background a colour
+        return [*filters, self.see_through] if self.see_through.enabled else filters
+
+    @property
+    def background_mode(self) -> str:
+        mode = self.catalog.get_meta("background", "off")
+        return mode if mode in backdrop.MODES else "off"
+
+    @property
+    def background_dim(self) -> int:
+        value = self.catalog.get_meta("background_dim", "")
+        return int(value) if value.isdecimal() else backdrop.DEFAULT_DIM
+
+    def set_background(self, mode: str) -> None:
+        self.catalog.set_meta("background", mode)
+        self.update_backdrop()
+        if isinstance(self.screen, ReaderScreen):
+            self.screen.find_page_images()
+
+    def update_backdrop(self) -> None:
+        """Draw the background the settings ask for, in a moment."""
+        if self._backdrop_timer:
+            self._backdrop_timer.stop()
+        self._backdrop_timer = self.set_timer(0.1, self._update_backdrop)
+
+    def _update_backdrop(self) -> None:
+        self._backdrop_timer = None
+        mode = self.background_mode
+        self._backdrop_request += 1
+        self.see_through.enabled = mode != "off"
+        self.see_through.background = backdrop.rgb(self.get_css_variables()["background"])
+        self.set_class(mode != "off", "see-through")
+        image: Path | None = None
+        if mode == "image":
+            configured = self.catalog.get_meta("background_image", "")
+            image = Path(configured).expanduser() if configured else None
+        elif mode == "page" and any(isinstance(screen, ReaderScreen) for screen in self.screen_stack):
+            image = self._page_image
+        if image is None:
+            self._clear_backdrop()
+            self._redraw()
+            return
+        variables = self.get_css_variables()
+        colours = variables["background"], variables["foreground"]
+        self._prepare_backdrop(self._backdrop_request, image, *colours, self.background_dim, self.size.width, self.size.height)
+
+    @work(thread=True, exclusive=True, group="backdrop")
+    def _prepare_backdrop(
+        self, request: int, image: Path, background: str, foreground: str, dim: int, columns: int, rows: int
+    ) -> None:
+        try:
+            opened = backdrop.open_image(image.read_bytes())
+            if backdrop.kitty_supported():
+                size = backdrop.pixel_size(columns, rows)
+                prepared = backdrop.prepare(opened, size, background, foreground, dim)
+                file, cells = backdrop.save(prepared, image, size, background, foreground, dim), None
+            else:
+                prepared = backdrop.prepare(opened, (columns * 2, rows * 4), background, foreground, dim)
+                file, cells = None, backdrop.cell_colours(prepared, columns, rows)
+        except (OSError, ValueError) as exc:
+            self.call_from_thread(self._backdrop_failed, request, f"Background image: {exc}")
+            return
+        self.call_from_thread(self._show_backdrop, request, file, cells)
+
+    def _backdrop_failed(self, request: int, message: str) -> None:
+        if request == self._backdrop_request:
+            self._clear_backdrop()
+            self._redraw()
+            self.notify(message, severity="warning")
+
+    def _show_backdrop(self, request: int, file: Path | None, cells: list[list[str]] | None) -> None:
+        if request != self._backdrop_request:
+            return
+        self._backdrop_file = file
+        for screen in self.screen_stack:
+            if isinstance(screen, ReaderScreen):
+                screen.view.backdrop = cells
+        if file:
+            self._write(backdrop.place(file, self.size.width, self.size.height))
+        self._redraw()
+
+    def _clear_backdrop(self) -> None:
+        if self._backdrop_file:
+            self._write(backdrop.remove())
+        self._backdrop_file = None
+        for screen in self.screen_stack:
+            if isinstance(screen, ReaderScreen):
+                screen.view.backdrop = None
+
+    def _write(self, sequence: str) -> None:
+        if self._driver is not None and not self.is_headless:
+            self._driver.write(sequence)
+            self._driver.flush()
+
+    def _redraw(self) -> None:
+        for screen in self.screen_stack:
+            screen.refresh(layout=True)
+            for widget in screen.walk_children():
+                widget.refresh()
+
+    def forget_backdrop(self) -> None:
+        """Free the image in the terminal, after the app has ended."""
+        if self._backdrop_file and sys.__stdout__ is not None and sys.__stdout__.isatty():
+            sys.__stdout__.write(backdrop.remove())
+            sys.__stdout__.flush()
+
+    def show_page_image(self, path: Path | None) -> None:
+        self._page_image = path
+        if self.background_mode == "page":
+            self.update_backdrop()
+
+    def on_resize(self) -> None:
+        if self.background_mode in ("image", "page"):
+            self.update_backdrop()
+
+    def action_background_off(self) -> None:
+        self.set_background("off")
+
+    def action_background_transparent(self) -> None:
+        self.set_background("transparent")
+
+    def action_background_image(self) -> None:
+        def done(value: str | None) -> None:
+            if not value:
+                return
+            path = Path(value.strip().strip("'\"")).expanduser()
+            try:
+                backdrop.open_image(path.read_bytes())
+            except (OSError, ValueError) as exc:
+                self.notify(f"{path}: {exc}", severity="error")
+                return
+            self.catalog.set_meta("background_image", str(path))
+            self.set_background("image")
+
+        current = self.catalog.get_meta("background_image", "")
+        self.push_screen(OpenScreen("Background image (a file on this computer)", "~/Pictures/…", current), done)
+
+    def action_background_page(self) -> None:
+        self.set_background("page")
+        if not isinstance(self.screen, ReaderScreen):
+            self.notify("Texts are now shown on the images of their page")
+
+    def _change_dim(self, amount: int) -> None:
+        dim = min(95, max(30, self.background_dim + amount))
+        self.catalog.set_meta("background_dim", str(dim))
+        self.notify(f"Background tint {dim}% (more where the text needs it)", timeout=2)
+        self.update_backdrop()
+
+    def action_background_stronger(self) -> None:
+        self._change_dim(-5)
+
+    def action_background_fainter(self) -> None:
+        self._change_dim(5)
 
     # -- leader menu and pickers -------------------------------------------
 
@@ -1674,8 +2008,14 @@ class LecternApp(App[None]):
             if parent:
                 subprocess.run(parent, check=True, capture_output=True, timeout=10)
                 return
-            with self.suspend():
-                editor.run(editor.command(path, line, readonly))
+            if self._backdrop_file:
+                self._write(backdrop.remove())
+            try:
+                with self.suspend():
+                    editor.run(editor.command(path, line, readonly))
+            finally:
+                if self._backdrop_file:
+                    self.update_backdrop()
         except SuspendNotSupported:
             self.notify(f"The editor cannot be opened from here; the file is {path}", severity="warning", timeout=8)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -1706,7 +2046,8 @@ class LecternApp(App[None]):
                 raise net.Cancelled
 
         try:
-            sources.fetch(book, paths.book_path(book.id), progress)
+            with self.activities.run(f"Downloading “{book.short_title}”"):
+                sources.fetch(book, paths.book_path(book.id), progress)
         except net.Cancelled:
             return
         except net.BookNotAvailable:

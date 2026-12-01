@@ -33,13 +33,22 @@ COMMON: Menu = {
     "o": ("open URL, DOI or arXiv", "open_anything"),
     "s": ("shelf", "open_shelf"),
     "p": ("toggle preview", "toggle_preview"),
+    "b": ("background", {
+        "o": ("off", "background_off"),
+        "t": ("translucent", "background_transparent"),
+        "i": ("image", "background_image"),
+        "p": ("images of the page", "background_page"),
+        "n": ("next image of the page", "next_page_image"),
+        "plus": ("stronger image", "background_stronger"),
+        "minus": ("fainter image", "background_fainter"),
+    }),
     "w": ("session", {
         "r": ("restore last text", "restore"),
         "s": ("settings", "settings"),
     }),
     "q": ("quit", "quit"),
 }
-NAMES = {"slash": "/", "full_stop": ".", "question_mark": "?"}
+NAMES = {"slash": "/", "full_stop": ".", "plus": "+", "minus": "-", "question_mark": "?"}
 
 
 class LeaderMenu(Static):

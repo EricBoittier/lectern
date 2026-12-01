@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import httpx
 
-from lectern import documents, feeds, gutenberg, htmltext, net, news, papers, remote
+from lectern import activity, documents, feeds, gutenberg, htmltext, net, news, papers, remote
 from lectern import query as queries
 from lectern.catalog import Book
 from lectern.net import BookNotAvailable, Progress
@@ -21,7 +21,12 @@ from lectern.query import Query
 from lectern.remote import MAX_SEARCH_WAIT, SEARCH_LIMIT, Tick, make_book, no_tick
 
 MAX_SUBPAGES = 200
-MAX_ARCHIVE_BYTES = 25_000_000
+MAX_ARCHIVE_BYTES = 10_000_000
+# Collections of the Internet Archive that consist of pictures more than text.
+PICTURE_COLLECTIONS = (
+    "comics", "comics_inbox", "manga_library", "magazine_rack", "strategyguides", "folkscanomy_games", "gamebooks",
+    "manuals", "deemphasize", "softwarelibrary", "newspapers", "image", "tvnews",
+)
 SECTION_PAUSE = 1.0  # seconds between requests for the sections of one work
 
 GUTENBERG = "gutenberg"
@@ -152,10 +157,25 @@ def archive_query(query: str | Query) -> str:
         terms.append(f"language:({query.language})")
     terms += [
         "mediatype:texts",
-        "(format:DjVuTXT OR format:Text)",
+        "(format:DjVuTXT OR collection:gutenberg)",  # with a text to read
         "NOT access-restricted-item:true",  # lending library, not downloadable
+        "NOT item_size:[2000000000 TO 99999999999999]",  # dumps of whole collections
     ]
+    if query.kind != "any":
+        terms.append(f"NOT collection:({' OR '.join(PICTURE_COLLECTIONS)})")
     return " AND ".join(terms)
+
+
+def _rank_archive(books: list[Book], query: Query) -> list[Book]:
+    """Matches in the title first, then the author; popular ones first in each."""
+    words = [word.lower() for word in query.words]
+
+    def rank(book: Book) -> int:
+        if all(word in book.title.lower() for word in words):
+            return 0
+        return 1 if all(word in f"{book.title} {book.authors}".lower() for word in words) else 2
+
+    return sorted(books, key=rank)
 
 
 def _joined(value) -> str:
@@ -169,10 +189,10 @@ def _search_archive(http: httpx.Client, query: Query, tick: Tick) -> list[Book]:
         "https://archive.org/advancedsearch.php",
         [("q", archive_query(query))]
         + [("fl[]", f) for f in ("identifier", "title", "creator", "language", "date", "subject", "description")]
-        + [("sort[]", order), ("rows", str(SEARCH_LIMIT)), ("output", "json")],
+        + [("sort[]", order), ("rows", str(2 * SEARCH_LIMIT)), ("output", "json")],
         tick, MAX_SEARCH_WAIT,
     )
-    return [
+    books = [
         make_book(
             ARCHIVE, doc["identifier"], _joined(doc.get("title")) or doc["identifier"],
             authors=_joined(doc.get("creator")), language=_joined(doc.get("language")),
@@ -181,6 +201,7 @@ def _search_archive(http: httpx.Client, query: Query, tick: Tick) -> list[Book]:
         )
         for doc in data.get("response", {}).get("docs", [])
     ]
+    return (_rank_archive(books, query) if query.sort == "relevance" else books)[:SEARCH_LIMIT]
 
 
 # -- fetch -----------------------------------------------------------------
@@ -250,6 +271,7 @@ def _wiki_text(http: httpx.Client, book: Book, progress: Progress | None) -> str
                 if progress:
                     progress(done, min(len(chapters), MAX_SUBPAGES))
 
+            activity.report(f"section {number + 1} of {min(len(chapters), MAX_SUBPAGES)}: {chapter[len(title) + 1:]}")
             remote.wait(SECTION_PAUSE, tick)
             try:
                 _, chapter_text, _ = _wiki_page(http, api, chapter, tick)

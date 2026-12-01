@@ -8,7 +8,7 @@ from typing import Callable
 
 import httpx
 
-from lectern import net, text
+from lectern import activity, net, text
 from lectern.catalog import Book
 
 SEARCH_LIMIT = 50
@@ -53,6 +53,7 @@ def get(http: httpx.Client, url: str, params=None, tick: Tick = no_tick, max_wai
     """GET, waiting when told to slow down. Raises ``httpx.HTTPError``."""
     for attempt in range(MAX_RETRIES + 1):
         tick()
+        activity.report(f"waiting for {httpx.URL(url).host}")
         response = http.get(url, params=params)
         if response.status_code not in (429, 503):
             break
@@ -60,6 +61,7 @@ def get(http: httpx.Client, url: str, params=None, tick: Tick = no_tick, max_wai
         delay = 5.0 * 2**attempt if asked is None else max(asked, 1.0)
         if attempt == MAX_RETRIES or delay > max_wait:
             break
+        activity.report(f"{httpx.URL(url).host} asks us to wait {delay:.0f} s")
         wait(delay, tick)
     response.raise_for_status()
     return response

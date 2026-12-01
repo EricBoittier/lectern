@@ -71,6 +71,7 @@ class BookView(ScrollView):
         self.anchor: Position | None = None  # where the selection began
         self.flash: str | None = None  # characters typed for a jump
         self._targets: dict[str, Position] = {}  # label -> position
+        self.backdrop: list[list[str]] | None = None  # colours of the screen's cells
         self._highlights: dict[int, list[tuple[int, int, Style]]] = {}
         self._mouse_from: Position | None = None
         self._dragged = False
@@ -479,8 +480,32 @@ class BookView(ScrollView):
         width = self.scrollable_content_region.width
         base = self.rich_style
         if index >= len(self.lines):
-            return Strip.blank(width, base)
-        return Strip(self._segments(index, base)).adjust_cell_length(width, base)
+            strip = Strip.blank(width, base)
+        else:
+            strip = Strip(self._segments(index, base)).adjust_cell_length(width, base)
+        return self._on_backdrop(strip, y, base) if self.backdrop else strip
+
+    def _on_backdrop(self, strip: Strip, y: int, base: Style) -> Strip:
+        """Colour the cells that have no colour of their own."""
+        assert self.backdrop is not None
+        region = self.content_region
+        row = region.y + y
+        if not 0 <= row < len(self.backdrop):
+            return strip
+        colours = self.backdrop[row]
+        x = region.x
+        out: list[Segment] = []
+        for segment in strip:
+            style = segment.style or base
+            if style.reverse or (style.bgcolor is not None and style.bgcolor != base.bgcolor):
+                out.append(segment)
+                x += segment.cell_length
+                continue
+            for char in segment.text:
+                colour = colours[min(x, len(colours) - 1)]
+                out.append(Segment(char, style + Style(bgcolor=colour)))
+                x += cell_len(char)
+        return Strip(out, strip.cell_length)
 
     def _segments(self, index: int, base: Style) -> list[Segment]:
         para, line = self.lines[index]

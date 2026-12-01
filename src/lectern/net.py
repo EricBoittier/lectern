@@ -10,6 +10,8 @@ from typing import Callable
 
 import httpx
 
+from lectern import activity
+
 USER_AGENT = "terminal-text-reader/1.0"
 MAX_DOCUMENT = 60_000_000
 TIMEOUT = httpx.Timeout(60.0, connect=10.0)
@@ -98,6 +100,8 @@ def get_document(
     if http is None:
         with client() as http:
             return get_document(url, progress, http, max_bytes)
+    host = httpx.URL(url).host
+    activity.report(f"waiting for {host}")
     with http.stream("GET", url) as response:
         response.raise_for_status()
         length = response.headers.get("Content-Length")
@@ -107,6 +111,8 @@ def get_document(
         chunks = bytearray()
         for chunk in response.iter_bytes(65536):
             chunks += chunk
+            of = f" of {activity.size(total)}" if total else ""
+            activity.report(f"{host}: {activity.size(len(chunks))}{of}")
             if max_bytes is not None and len(chunks) > max_bytes:
                 raise TooLarge(f"the document is larger than {max_bytes // 1_000_000} MB")
             if progress:
