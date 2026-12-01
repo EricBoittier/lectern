@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 from rich.text import Text
-from textual import events
-from textual.app import ComposeResult
-from textual.screen import ModalScreen
 from textual.widgets import Static
 
 Menu = dict[str, tuple[str, "str | Menu"]]
@@ -45,27 +42,27 @@ COMMON: Menu = {
 NAMES = {"slash": "/", "full_stop": ".", "question_mark": "?"}
 
 
-class LeaderScreen(ModalScreen[str | None]):
+class LeaderMenu(Static):
+    """Shows the menu. The app feeds it keys directly, so that none get lost."""
+
     DEFAULT_CSS = """
-    LeaderScreen { align: center bottom; background: transparent; }
-    LeaderScreen > Static {
-        width: 100%; height: auto; border: round $primary; background: $surface; padding: 0 1;
+    LeaderMenu {
+        layer: leader; dock: bottom; width: 100%; height: auto;
+        border: round $primary; background: $surface; padding: 0 1;
     }
     """
 
-    def __init__(self, menu: Menu, title: str = "space") -> None:
-        super().__init__()
+    def __init__(self, menu: Menu, width: int) -> None:
+        super().__init__("", markup=False)
         self.menu = menu
-        self.path = title
-
-    def compose(self) -> ComposeResult:
-        yield Static(self._render_menu(), markup=False)
+        self.path = "space"
+        self.columns = max(1, width // 34)
+        self.update(self._render_menu())
 
     def _render_menu(self) -> Text:
         out = Text()
         out.append(self.path + "\n", style="dim")
         entries = list(self.menu.items())
-        columns = max(1, self.app.size.width // 34)
         for index, (key, (label, target)) in enumerate(entries):
             group = isinstance(target, dict)
             cell = Text.assemble(
@@ -73,21 +70,19 @@ class LeaderScreen(ModalScreen[str | None]):
             )
             cell.truncate(32, pad=True)
             out.append_text(cell)
-            if index % columns == columns - 1 and index < len(entries) - 1:
+            if index % self.columns == self.columns - 1 and index < len(entries) - 1:
                 out.append("\n")
         return out
 
-    def on_key(self, event: events.Key) -> None:
-        event.stop()
-        event.prevent_default()
-        found = self.menu.get(event.key)
+    def press(self, key: str) -> tuple[bool, str | None]:
+        """Handle a key. Returns whether the menu is done, and the action."""
+        found = self.menu.get(key)
         if found is None:
-            self.dismiss(None)
-            return
+            return True, None
         label, target = found
-        if isinstance(target, dict):
-            self.menu = target
-            self.path += f" › {label}"
-            self.query_one(Static).update(self._render_menu())
-        else:
-            self.dismiss(target)
+        if isinstance(target, str):
+            return True, target
+        self.menu = target
+        self.path += f" › {label}"
+        self.update(self._render_menu())
+        return False, None

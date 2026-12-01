@@ -163,3 +163,18 @@ async def test_obsidian_needs_a_vault(app, monkeypatch, tmp_path):
         await pilot.press("O")
         await pilot.pause(0.2)
     assert len(urls) == 1 and "vault%2FReading%2FFrankenstein" in urls[0]
+
+
+async def test_fast_typing_loses_no_keys(app):
+    from textual import events as e
+
+    async with app.run_test(size=(110, 30)) as pilot:
+        await open_reader(app, pilot)
+        for char in "vvl3":  # all at once, as from a fast typist
+            app.post_message(e.Key(char, char))
+        await pilot.pause(0.3)
+        assert [(i.quote, i.colour) for i in app.annotations.list(84)] == [("Alpha beta", "blue")]
+        for key in ("space", "f", "r"):
+            app.post_message(e.Key(key, " " if key == "space" else key))
+        await pilot.pause(0.5)
+        assert type(app.screen).__name__ == "PickerScreen"

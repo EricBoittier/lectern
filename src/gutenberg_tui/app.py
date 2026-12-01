@@ -29,6 +29,7 @@ from textual.widgets import (
     TabbedContent,
     TabPane,
     Tabs,
+    TextArea,
 )
 from textual.widgets.option_list import Option
 from textual.worker import get_current_worker
@@ -725,11 +726,14 @@ class MainScreen(BookActions):
 
         app.push_screen(LanguageScreen(app.wiki_language), done)
 
+    def leave_search_box(self) -> bool:
+        if not self.query_one(Input).has_focus:
+            return False
+        self.set_focus(self.query_one(BookList))
+        return True
+
     def on_key(self, event) -> None:
-        if event.key == "down" and self.query_one(Input).has_focus:
-            self.query_one(BookList).focus()
-            event.stop()
-        elif event.key == "escape" and self.query_one(Input).has_focus:
+        if event.key == "escape" and self.query_one(Input).has_focus:
             self.query_one(BookList).focus()
             event.stop()
 
@@ -1388,6 +1392,7 @@ class ReaderScreen(Screen):
 
 class GutenbergApp(App[None]):
     TITLE = "Gutenberg"
+    CSS = "Screen { layers: base leader; }"
     BINDINGS = [
         Binding("ctrl+q", "quit", "Quit", show=False, priority=True),
         Binding("space", "leader", "Menu"),
@@ -1404,6 +1409,7 @@ class GutenbergApp(App[None]):
         self.notes = notes.Notes(self.conn, self.annotations)
         self.location = location
         self.history = library.History(self.conn, self.catalog)
+        self._leader: leader.LeaderMenu | None = None
         self._last_picker: tuple[Callable[[str], None], str] | None = None
 
     def on_mount(self) -> None:
@@ -1513,21 +1519,49 @@ class GutenbergApp(App[None]):
 
     # -- leader menu and pickers -------------------------------------------
 
-    def action_leader(self) -> None:
-        screen = self.screen
-        menu = {**leader.READER, **leader.COMMON} if isinstance(screen, ReaderScreen) else leader.COMMON
-
-        def done(name: str | None) -> None:
-            if not name:
+    async def on_event(self, event: events.Event) -> None:
+        if isinstance(event, events.Key):
+            if event.key == "down" and isinstance(self.screen, MainScreen) and self.screen.leave_search_box():
+                return  # at once, so that the next key goes to the list
+            if self._leader_key(event.key):
                 return
-            for target in (screen, self):
-                action = getattr(target, f"action_{name}", None)
-                if action:
-                    self.call_later(action)
-                    return
-            self.notify("That is not available here")
+        await super().on_event(event)
 
-        self.push_screen(leader.LeaderScreen(menu), done)
+    def _leader_key(self, key: str) -> bool:
+        """Handle a key for the leader menu; False if it is not for it."""
+        if self._leader is None:
+            if key != "space" or not self._leader_allowed():
+                return False
+            self.action_leader()
+            return True
+        menu = self._leader
+        done, name = menu.press(key)
+        if done:
+            self._leader = None
+            menu.remove()
+            if name:
+                self._run_by_name(name)
+        return True
+
+    def _leader_allowed(self) -> bool:
+        focused = self.focused
+        if isinstance(self.screen, ModalScreen) or isinstance(focused, (Input, TextArea)):
+            return False
+        return not (isinstance(focused, BookView) and (focused.selecting or focused.flash is not None))
+
+    def action_leader(self) -> None:
+        if self._leader is None:
+            reading = isinstance(self.screen, ReaderScreen)
+            self._leader = leader.LeaderMenu({**leader.READER, **leader.COMMON} if reading else leader.COMMON, self.size.width)
+            self.screen.mount(self._leader)
+
+    def _run_by_name(self, name: str) -> None:
+        for target in (self.screen, self):
+            action = getattr(target, f"action_{name}", None)
+            if action:
+                self.call_later(action)
+                return
+        self.notify("That is not available here")
 
     def _pick(self, opener: Callable[[str], None], title: str, finder, show, chosen, initial: str, hint: str = "") -> None:
         """Open a picker and remember it for "resume"."""

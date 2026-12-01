@@ -128,7 +128,7 @@ def search_epmc(http: httpx.Client, query: str | Query, tick: Tick = no_tick) ->
         terms += "".join(f" NOT {clause}" for clause in unwanted)
     params = {"query": terms, "format": "json", "pageSize": str(SEARCH_LIMIT), "resultType": "core"}
     if query.sort in ("new", "old"):
-        params["sort"] = "P_PDATE_D " + ("desc" if query.sort == "new" else "asc")
+        params["sort"] = "FIRST_PDATE_D " + ("desc" if query.sort == "new" else "asc")
     data = remote.get_json(http, f"{EPMC_API}/search", params, tick, MAX_SEARCH_WAIT)
     return [
         make_book(

@@ -380,6 +380,12 @@ class BookView(ScrollView):
             event.prevent_default()
             return
         if not self.selecting:
+            # Also bindings of the screen, but those run later: keys typed
+            # quickly after them would get lost.
+            if event.key in ("v", "s") and self.lines:
+                (self.start_selecting if event.key == "v" else self.start_flash)()
+                event.stop()
+                event.prevent_default()
             return
         assert self.cursor is not None
         key = event.key
