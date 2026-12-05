@@ -1,9 +1,22 @@
+import os
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
-from lectern import notebook, notes
+import pytest
+
+from lectern import notebook, notes, zoterofiles
 from lectern.annotations import Annotation
 from lectern.catalog import Book
 from lectern.terminal import TerminalPane
+
+
+@pytest.fixture(autouse=True)
+def no_real_zotero(tmp_path, monkeypatch):
+    """The developer's own settings and Zotero library stay out of the tests."""
+    monkeypatch.setenv("LECTERN_DATA", str(tmp_path / "data"))
+    monkeypatch.setattr(zoterofiles, "default_directory", lambda: tmp_path / "no-zotero")
+    zoterofiles._cached.clear()
 
 
 def _item(id_, paragraph, quote, note=""):
@@ -125,3 +138,140 @@ def test_rabbit_holes_list_their_notes(tmp_path: Path):
     assert set(notebook.notes_in(hole)) == {first, second, hole / "Made in Obsidian.md"}
     assert notebook.hole_of(folder, first) == hole and notebook.hole_of(folder, loose) is None
     assert notebook.topics(folder)[0] == "Recursive self-improvement"
+
+
+# -- citation keys from Zotero -------------------------------------------------
+
+FIELDS = {1: "title", 2: "url", 3: "DOI", 4: "ISBN", 5: "extra", 6: "archiveID", 7: "citationKey"}
+
+
+def make_zotero(directory: Path, items: list[tuple], deleted=(), bbt: list[tuple] | None = None) -> Path:
+    """A zotero.sqlite with only what citation keys are read from.
+
+    items: (itemID, libraryID, key, typeName, {fieldName: value}); bbt: (libraryID, itemKey, citationKey).
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(directory / "zotero.sqlite")) as conn:
+        conn.executescript("""
+            CREATE TABLE items (itemID INTEGER PRIMARY KEY, itemTypeID INT, libraryID INT, key TEXT);
+            CREATE TABLE itemTypes (itemTypeID INTEGER PRIMARY KEY, typeName TEXT);
+            CREATE TABLE fields (fieldID INTEGER PRIMARY KEY, fieldName TEXT);
+            CREATE TABLE itemDataValues (valueID INTEGER PRIMARY KEY, value UNIQUE);
+            CREATE TABLE itemData (itemID INT, fieldID INT, valueID INT);
+            CREATE TABLE deletedItems (itemID INTEGER PRIMARY KEY);
+        """)
+        conn.executemany("INSERT INTO fields VALUES (?, ?)", FIELDS.items())
+        types = {"journalArticle": 1, "preprint": 2, "book": 3, "attachment": 14}
+        conn.executemany("INSERT INTO itemTypes VALUES (?, ?)", [(n, t) for t, n in types.items()])
+        field_ids = {name: id_ for id_, name in FIELDS.items()}
+        for item_id, library, key, kind, values in items:
+            conn.execute("INSERT INTO items VALUES (?, ?, ?, ?)", (item_id, types[kind], library, key))
+            for name, value in values.items():
+                conn.execute("INSERT OR IGNORE INTO itemDataValues (value) VALUES (?)", (value,))
+                (value_id,) = conn.execute("SELECT valueID FROM itemDataValues WHERE value = ?", (value,)).fetchone()
+                conn.execute("INSERT INTO itemData VALUES (?, ?, ?)", (item_id, field_ids[name], value_id))
+        conn.executemany("INSERT INTO deletedItems VALUES (?)", [(i,) for i in deleted])
+        conn.commit()
+    if bbt is not None:
+        with closing(sqlite3.connect(directory / "better-bibtex.sqlite")) as conn:
+            conn.execute("CREATE TABLE citationkey (itemID INT, itemKey TEXT, libraryID INT, citationKey TEXT, pinned INT)")
+            conn.executemany("INSERT INTO citationkey VALUES (0, ?, ?, ?, 0)", [(k, lib, c) for lib, k, c in bbt])
+            conn.commit()
+    return directory
+
+
+LIBRARY = [
+    (1, 1, "VASWANI", "preprint", {"title": "Attention", "url": "http://arxiv.org/abs/1706.03762", "extra": "arXiv:1706.03762 [cs]", "citationKey": "vaswaniAttentionAllYou2017"}),
+    (2, 1, "BRONSTEI", "journalArticle", {"DOI": "10.1109/MSP.2017.2693418", "citationKey": "bronsteinGeometricDeep2017"}),
+    (3, 1, "KNUTHTAO", "book", {"ISBN": "0-201-03801-3 9780201038040", "citationKey": "knuthArtComputer1968"}),
+    (4, 1, "BLOGPOST", "journalArticle", {"url": "https://www.example.org/post/", "citationKey": "doeBlogPost2020"}),
+    (5, 1, "NOKEYYET", "journalArticle", {"DOI": "10.1000/nokey"}),
+    (6, 1, "SNAPSHOT", "attachment", {"url": "https://example.com/page", "citationKey": "attachmentKey"}),
+    (7, 1, "BINNED00", "journalArticle", {"DOI": "10.1000/binned", "citationKey": "binnedKey2020"}),
+    (8, 2, "GROUPDUP", "journalArticle", {"DOI": "10.1109/msp.2017.2693418", "citationKey": "groupCopy2017"}),
+]
+
+
+def test_citation_keys_by_identifier(tmp_path: Path):
+    keys = zoterofiles.citation_keys(make_zotero(tmp_path / "Zotero", LIBRARY, deleted=[7]))
+    assert keys["arxiv:1706.03762"] == keys["url:arxiv.org/abs/1706.03762"] == "vaswaniAttentionAllYou2017"
+    assert keys["doi:10.1109/msp.2017.2693418"] == "bronsteinGeometricDeep2017"  # the user's library before a group's
+    assert keys["isbn:9780201038019"] == keys["isbn:9780201038040"] == "knuthArtComputer1968"
+    assert keys["url:example.org/post"] == "doeBlogPost2020"
+    assert keys["item:1/BLOGPOST"] == "doeBlogPost2020" and keys["item:2/GROUPDUP"] == "groupCopy2017"
+    assert "doi:10.1000/nokey" not in keys  # no key in Zotero: lectern makes one
+    assert "url:example.com/page" not in keys and "doi:10.1000/binned" not in keys
+
+
+def test_better_bibtex_keys_come_first(tmp_path: Path):
+    directory = make_zotero(tmp_path / "Zotero", LIBRARY, bbt=[(1, "VASWANI", "vaswani2017"), (1, "NOKEYYET", "smith2020")])
+    keys = zoterofiles.citation_keys(directory)
+    assert keys["arxiv:1706.03762"] == "vaswani2017"
+    assert keys["doi:10.1000/nokey"] == "smith2020"
+    assert keys["doi:10.1109/msp.2017.2693418"] == "bronsteinGeometricDeep2017"  # not in BBT: Zotero's own field
+
+
+def test_citation_keys_are_cached_until_zotero_changes(tmp_path: Path, monkeypatch):
+    directory = make_zotero(tmp_path / "Zotero", LIBRARY)
+    cache = tmp_path / "keys.json"
+    built = []
+    real = zoterofiles.citation_keys
+    monkeypatch.setattr(zoterofiles, "citation_keys", lambda d: built.append(d) or real(d))
+    assert zoterofiles.citation_key(directory, ["doi:10.1000/none", "arxiv:1706.03762"], cache) == "vaswaniAttentionAllYou2017"
+    assert zoterofiles.citation_key(directory, ["url:example.org/post"], cache) == "doeBlogPost2020"
+    zoterofiles._cached.clear()
+    assert zoterofiles.citation_key(directory, ["url:example.org/post"], cache) == "doeBlogPost2020"  # from disk
+    assert len(built) == 1
+    with closing(sqlite3.connect(directory / "zotero.sqlite")) as conn:
+        conn.execute("UPDATE itemDataValues SET value = 'renamed2020' WHERE value = 'doeBlogPost2020'")
+        conn.commit()
+    database = directory / "zotero.sqlite"
+    os.utime(database, ns=(database.stat().st_atime_ns, database.stat().st_mtime_ns + 10**9))
+    assert zoterofiles.citation_key(directory, ["url:example.org/post"], cache) == "renamed2020"
+    assert len(built) == 2
+
+
+def test_quoting_a_zotero_text_uses_its_key_and_leaves_references_bib_alone(tmp_path: Path):
+    directory = make_zotero(tmp_path / "Zotero", LIBRARY, bbt=[(1, "BLOGPOST", "doe2020blog")])
+    folder = tmp_path / "Notebook"
+    folder.mkdir()
+    paper = Book(id=-5, title="Attention", authors="", language="en", subjects="", bookshelves="", issued="2017", source="arxiv", key="1706.03762v5")
+    assert notebook.cite(folder, paper, zotero=directory) == "vaswaniAttentionAllYou2017"
+    article = Book(id=-6, title="GDL", authors="", language="", subjects="", bookshelves="", issued="", source="openalex", key="10.1109/MSP.2017.2693418")
+    assert notebook.cite(folder, article, zotero=directory) == "bronsteinGeometricDeep2017"
+    page = Book(id=-7, title="Post", authors="", language="", subjects="", bookshelves="", issued="", source="web", key="http://example.org/post")
+    assert notebook.cite(folder, page, zotero=directory) == "doe2020blog"
+    held = Book(id=-8, title="Blog", authors="", language="", subjects="", bookshelves="", issued="", source="library", key="zotero:BLOGPOST")
+    assert notebook.cite(folder, held, zotero=directory) == "doe2020blog"
+    assert not (folder / notebook.BIB).exists()
+    emma = Book(id=158, title="Emma", authors="Austen, Jane", language="en", subjects="", bookshelves="", issued="2004")
+    assert notebook.cite(folder, emma, zotero=directory) == "austen2004emma"
+    assert "% lectern-id: 158" in (folder / notebook.BIB).read_text()
+
+
+def test_cite_follows_the_zotero_setting(tmp_path: Path, monkeypatch):
+    directory = make_zotero(tmp_path / "Zotero", LIBRARY)
+    paper = Book(id=-5, title="Attention", authors="", language="en", subjects="", bookshelves="", issued="2017", source="arxiv", key="1706.03762")
+    monkeypatch.setattr(notebook, "_settings", lambda *keys: {"library_zotero": str(directory)})
+    assert notebook.cite(tmp_path, paper) == "vaswaniAttentionAllYou2017"
+    assert (tmp_path / "data" / zoterofiles.CACHE_NAME).exists()
+    monkeypatch.setattr(notebook, "_settings", lambda *keys: {"library_zotero": "off"})
+    assert notebook.cite(tmp_path, paper) == "arxiv2017attention"  # lectern's own
+
+
+def test_new_notes_cite_the_users_own_bibliography(tmp_path: Path):
+    hole = notebook.create_hole(tmp_path, "Attention")
+    path = notebook.create(tmp_path, "Transformers", hole, bibliography="/Users/me/My Library.bib")
+    assert 'bibliography: ["/Users/me/My Library.bib", "../references.bib"]' in path.read_text()
+    loose = notebook.create(tmp_path, "Loose")
+    assert "bibliography: references.bib\n" in loose.read_text()
+
+
+def test_bibliography_file_setting(tmp_path: Path):
+    with closing(sqlite3.connect(notebook.paths.db_path())) as conn:
+        conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+        conn.execute("INSERT INTO meta VALUES ('bibliography_file', '~/Zotero/My Library.bib')")
+        conn.commit()
+    assert notebook.bibliography_file() == str(Path.home() / "Zotero" / "My Library.bib")
+    path = notebook.create(tmp_path, "Notes")
+    assert f'bibliography: ["{Path.home()}/Zotero/My Library.bib", "references.bib"]' in path.read_text()

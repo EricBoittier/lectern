@@ -8,21 +8,30 @@ They live in a folder of the Obsidian vault (or of the data directory), are
 edited full-width in the app, and collect quotes from any text. Each quote
 links back to its highlight in the text's own note file, and the texts quoted
 are cited from ``references.bib`` beside the notes.
+
+A text that is in the Zotero library is cited with Zotero's own key (Better
+BibTeX's, else Zotero's Citation Key field) and left out of references.bib:
+its entry is in the user's own bibliography, the "bibliography_file" setting
+(such as Better BibTeX's auto-export), which new notes then cite too.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import sqlite3
+from contextlib import closing
 from datetime import date
 from pathlib import Path
 
-from lectern import citation, net, paths
+from lectern import citation, net, paths, zoterofiles
 from lectern.catalog import Book
 from lectern.notes import Notes, file_name
 
 DEFAULT_FOLDER = "Notebook"
 BIB = "references.bib"
+BIBLIOGRAPHY_KEY = "bibliography_file"  # the user's own .bib, such as Better BibTeX's auto-export
+SETTING = object()  # an argument left to the saved settings
 _ENTRY = re.compile(r"^% lectern-id: (-?\d+)\n@\w+\{([^,\s]+),", re.M)
 _KEY = re.compile(r"^@\w+\{([^,\s]+),", re.M)
 INDEX_BEGIN = "%% lectern:notes (this list is rewritten; write above or below it) %%"
@@ -92,10 +101,39 @@ def topics(folder: Path, limit: int = 12) -> list[str]:
     return list(dict.fromkeys(found))[:limit]
 
 
-def new_file(title: str, bib: str = BIB, hole: str = "") -> str:
+def _settings(*keys: str) -> dict[str, str]:
+    """Saved settings, read from any thread."""
+    db = paths.db_path()
+    if not db.exists():
+        return {}
+    try:
+        with closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)) as conn:
+            marks = ", ".join("?" * len(keys))
+            return dict(conn.execute(f"SELECT key, value FROM meta WHERE key IN ({marks})", keys))
+    except sqlite3.Error:
+        return {}
+
+
+def bibliography_file() -> str:
+    """The user's own bibliography, or ''."""
+    value = _settings(BIBLIOGRAPHY_KEY).get(BIBLIOGRAPHY_KEY, "").strip()
+    return str(Path(value).expanduser()) if value else ""
+
+
+def zotero_directory() -> Path | None:
+    """The Zotero data directory of the library settings, unless Zotero is off."""
+    from lectern import holdings
+
+    value = _settings(holdings.ZOTERO_KEY).get(holdings.ZOTERO_KEY, "").strip()
+    return None if value == holdings.OFF else zoterofiles.find_directory(value)
+
+
+def new_file(title: str, bib: str | list[str] = BIB, hole: str = "") -> str:
     fields = [f"title: {json.dumps(title, ensure_ascii=False)}", f"created: {date.today().isoformat()}"]
     if hole:
         fields.append(f"rabbit-hole: {json.dumps(f'[[{hole}]]', ensure_ascii=False)}")
+    if not isinstance(bib, str):
+        bib = "[" + ", ".join(json.dumps(one, ensure_ascii=False) for one in bib) + "]"
     fields += ["tags: [notebook]", f"bibliography: {bib}"]
     return "---\n" + "\n".join(fields) + f"\n---\n\n# {title}\n\n"
 
@@ -112,12 +150,17 @@ def create_hole(folder: Path, name: str, vault: Path | None = None) -> Path:
     return hole
 
 
-def create(folder: Path, title: str, hole: Path | None = None, vault: Path | None = None) -> Path:
-    """A new note, in a rabbit hole or loose, or the one of that title if there is one."""
+def create(folder: Path, title: str, hole: Path | None = None, vault: Path | None = None, bibliography=SETTING) -> Path:
+    """A new note, in a rabbit hole or loose, or the one of that title if there is one.
+
+    Its bibliography is references.bib, after the user's own bibliography if there is one.
+    """
     where = hole or folder
     path = where / f"{file_name(title)}.md"
     if not path.exists():
-        bib = f"../{BIB}" if hole else BIB
+        own = bibliography_file() if bibliography is SETTING else bibliography
+        local = f"../{BIB}" if hole else BIB
+        bib: str | list[str] = [own, local] if own else local
         net.write_atomic(path, new_file(title.strip() or "Untitled", bib, hole.name if hole else "").encode("utf-8"))
     if hole:
         refresh_index(hole, vault)
@@ -159,8 +202,52 @@ def quote_block(quote: str, source: str, paragraph: int, key: str) -> list[str]:
     return ["", *lines, f"> — {source}, ¶{paragraph + 1}{cite}"]
 
 
-def cite(folder: Path, book: Book, accessed: str = "") -> str:
-    """The citation key of a text, added to the notebook's bibliography if new."""
+def identifiers(book: Book) -> list[str]:
+    """What a text could be known by in Zotero, the surest first."""
+    found: list[str] = []
+    if book.source == "library":
+        origin, _, rest = book.key.partition(":")
+        if origin == "zotero":
+            found.append(f"item:{rest if '/' in rest else f'{zoterofiles.USER_LIBRARY}/{rest}'}")
+        else:
+            try:
+                from lectern import holdings
+
+                item = holdings.default_index().get(book.key)
+            except (OSError, sqlite3.Error):
+                item = None
+            if item and item.ident:
+                found.append(item.ident)
+    reference = citation.from_book(book)
+    if reference.arxiv:
+        found += zoterofiles.arxiv_ids(f"arXiv:{reference.arxiv}")
+    found.append(zoterofiles.doi_id(reference.doi))
+    found.append(zoterofiles.url_id(reference.url or book.url))
+    return list(dict.fromkeys(ident for ident in found if ident))
+
+
+def zotero_key(book: Book, directory=SETTING) -> str:
+    """The key Zotero cites a text by, if the text is in the Zotero library."""
+    if directory is SETTING:
+        directory = zotero_directory()
+    if directory is None:
+        return ""
+    try:
+        return zoterofiles.citation_key(directory, identifiers(book), paths.data_dir() / zoterofiles.CACHE_NAME)
+    except (OSError, sqlite3.Error):
+        return ""
+
+
+def cite(folder: Path, book: Book, accessed: str = "", zotero=SETTING) -> str:
+    """The citation key of a text.
+
+    Zotero's key if the text is in the Zotero library (``zotero``: its data
+    directory, by default the one of the settings), else lectern's own, with
+    the text added to the notebook's references.bib if new.
+    """
+    key = zotero_key(book, zotero)
+    if key:
+        return key
     bib = folder / BIB
     content = bib.read_text(encoding="utf-8") if bib.exists() else ""
     for match in _ENTRY.finditer(content):

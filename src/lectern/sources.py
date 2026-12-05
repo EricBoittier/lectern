@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import httpx
 
-from lectern import activity, docs, documents, feeds, github, gutenberg, htmltext, huggingface, net, news, papers, remote
+from lectern import activity, browsers, docs, documents, feeds, github, gutenberg, holdings, htmltext, huggingface, mail, net, news, papers, remote, websearch
 from lectern import query as queries
 from lectern.catalog import Book
 from lectern.net import BookNotAvailable, Progress
@@ -33,12 +33,17 @@ GUTENBERG = "gutenberg"
 ARCHIVE = "archive"
 WIKIS = {"wikipedia": "Wikipedia", "wikisource": "Wikisource", "wikibooks": "Wikibooks"}
 FEEDS = "feeds"
+MAIL = mail.SOURCE
+LIBRARY = holdings.LIBRARY
 WEB = "web"
+WEBSEARCH = websearch.SOURCE
+BROWSER = browsers.SOURCE
 # The sources that can be searched, in the order of the tabs.
 SEARCHABLE = {
     GUTENBERG: "Gutenberg", **WIKIS, ARCHIVE: "Internet Archive",
     "arxiv": "arXiv", "epmc": "Europe PMC", "hn": "Hacker News", "github": "GitHub",
-    "hf": "Hugging Face", FEEDS: "Feeds", "docs": "Docs",
+    "hf": "Hugging Face", FEEDS: "Feeds", MAIL: "Mail", "docs": "Docs", LIBRARY: holdings.NAME,
+    WEBSEARCH: websearch.NAME, BROWSER: browsers.NAME,
 }
 NAMES = {**SEARCHABLE, WEB: "Web"}
 # The filters each source understands; see query.unsupported.
@@ -52,9 +57,13 @@ SUPPORTED = {
     "hf": ("sort", "fields"),
     FEEDS: ("dates", "sort", "fields", "exclusion"),
     "docs": ("lang", "exclusion"),
+    MAIL: ("dates", "sort", "fields", "exclusion"),
+    LIBRARY: ("dates", "lang", "sort", "fields", "exclusion"),
+    WEBSEARCH: ("exclusion",),
+    BROWSER: ("dates", "sort", "fields", "exclusion"),
 }
 # Sources that have something to show without a query.
-ALWAYS_LISTED = {GUTENBERG, "hn", "github", "hf", FEEDS, "docs"}
+ALWAYS_LISTED = {GUTENBERG, "hn", "github", "hf", FEEDS, "docs", MAIL, LIBRARY, BROWSER}
 # Sources whose long works are split into subpages (Dracula/Chapter 1, ...).
 SPLIT_WORKS = {"wikisource", "wikibooks"}
 
@@ -86,8 +95,16 @@ def search(
     ignored = queries.unsupported(query, *SUPPORTED.get(source, ()))
     if ignored:
         warn(f"{NAMES[source]} cannot filter by {', '.join(ignored)}; ignored")
+    if source == MAIL:
+        return mail.search(None, query, tick, warn)
     if source == FEEDS:
         return feeds.latest(subscriptions or [], query, tick, warn)
+    if source == LIBRARY:
+        return holdings.search(query, tick, warn)
+    if source == BROWSER:
+        return browsers.search(query, tick, warn)
+    if source == WEBSEARCH:
+        return websearch.search(query.raw, tick)
     if not query.words and not (source in ("arxiv", "epmc", ARCHIVE) and not query.empty) and source not in ALWAYS_LISTED:
         return []
     if source == "github":
@@ -223,6 +240,13 @@ def fetch(book: Book, dest: Path, progress: Progress | None = None) -> Path:
         if progress:
             progress(0, None)  # lets the caller cancel
 
+    if book.source == MAIL:
+        return mail.save(book.key, dest, tick)
+    if book.source == LIBRARY:
+        content = holdings.fetch_text(book.key, tick)
+        if not content.strip():
+            raise BookNotAvailable(book.title)
+        return net.write_atomic(dest, content.encode("utf-8", "replace"))
     with net.client() as http:
         if book.source in WIKIS:
             content = _wiki_text(http, book, progress)

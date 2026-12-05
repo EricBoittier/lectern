@@ -34,9 +34,30 @@ FEATURED_CATEGORIES = {
     ("wikisource", "en"): "Category:Featured texts",
     ("wikibooks", "en"): "Category:Featured books",
 }
-ARXIV_CATEGORIES = ("cs.LG", "cs.AI")
+# The arXiv tab's start page: the newest papers of these categories (Settings › arXiv).
+ARXIV_KEY = "arxiv_categories"  # in the catalogue's meta table, separated by spaces
+DEFAULT_ARXIV = "cs.LG cs.AI"
+ARXIV_CATEGORIES: tuple[str, ...] = tuple(DEFAULT_ARXIV.split())
+_CATEGORY = re.compile(r"[a-z-]+(\.[A-Za-z-]+)?")
+
+
+def parse_categories(value: str) -> tuple[str, ...]:
+    """Categories typed with spaces or commas between them; empty gives the default."""
+    found = tuple(dict.fromkeys(part for part in re.split(r"[\s,;]+", value) if part))
+    return found or tuple(DEFAULT_ARXIV.split())
+
+
+def bad_categories(categories: tuple[str, ...]) -> list[str]:
+    """Those that cannot be arXiv categories, such as "cs LG"."""
+    return [category for category in categories if not _CATEGORY.fullmatch(category)]
+
+
+def set_arxiv_categories(value: str) -> None:
+    """The categories the arXiv start page lists, from the stored setting."""
+    global ARXIV_CATEGORIES
+    ARXIV_CATEGORIES = parse_categories(value)
 # The label beside what a source lists without a query.
-DEFAULT_REASONS = {"hn": "front page", "github": "your feed", "hf": "daily papers", sources.FEEDS: "latest"}
+DEFAULT_REASONS = {"hn": "front page", "github": "your feed", "hf": "daily papers", sources.FEEDS: "latest", sources.MAIL: "newest", sources.LIBRARY: "recent", sources.BROWSER: "tabs & recent"}
 
 
 @dataclass(frozen=True)
@@ -61,7 +82,8 @@ def first_page(
     Blocking. ``tick`` is called while waiting and may raise to abandon the
     page. A failing part is reported to ``warn`` and left out.
     """
-    wanted = _topics(topics)
+    # no rabbit holes in the mailbox or the browsers; nor six searches at once to a search engine
+    wanted = _topics(topics) if source not in (sources.MAIL, sources.WEBSEARCH, sources.BROWSER) else []
     messages: list[str] = []  # collected from the workers, told in this thread
     pool = ThreadPoolExecutor(WIKI_WORKERS if source in sources.WIKIS else WORKERS)
     try:
@@ -165,6 +187,16 @@ def _popular(
     with net.client() as http:
         if source == sources.GUTENBERG:
             return [(book, "most downloaded") for book in gutenberg_search(http, "", tick, pages=2)]
+        if source == "wikipedia":  # the Wiki tab: free reading from Wikipedia and Gutenberg
+            featured = wiki_featured(http, source, language, tick)
+            try:
+                downloaded = [(book, "Gutenberg: most downloaded") for book in gutenberg_search(http, "", tick)]
+            except net.Cancelled:
+                raise
+            except Exception as exc:  # noqa: BLE001 - Wikipedia's part still shows
+                warn(f"Gutenberg's most downloaded: {net.describe(exc)}")
+                downloaded = []
+            return _interleave([featured, downloaded], MAX_POPULAR // 2)
         if source in sources.WIKIS:
             return wiki_featured(http, source, language, tick)
         if source == sources.ARCHIVE:

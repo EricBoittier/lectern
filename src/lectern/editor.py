@@ -127,3 +127,17 @@ def line_of_paragraph(raw: str, para: str, fraction: float) -> int:
         if (words := " ".join(line.split())) and first.startswith(words) and (len(words) > 10 or words == first)
     ]
     return min(matches, key=lambda number: abs(number - guess)) if matches else max(1, int(guess))
+
+
+def goto_line(server: Path, line: int) -> bool:
+    """Move the cursor of the Neovim at ``server`` to a line."""
+    return _remote(server, f"execute('normal! {int(line)}Gzz')") is not None
+
+
+def goto_position(server: Path, path: Path, line: int, column: int = 0) -> bool:
+    """Have the Neovim at ``server`` show ``path`` with the cursor at a line and column."""
+    name = _vim_string(str(path.resolve()))
+    here = f"resolve(expand('%:p')) ==# {name}"
+    switch = f"({here} ? '' : execute('confirm edit ' . fnameescape({name})))"
+    move = f"cursor({int(line)}, {max(1, int(column))})"
+    return _remote(server, f"[{switch}, {move}, execute('normal! zz')]") is not None

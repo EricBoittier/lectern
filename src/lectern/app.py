@@ -38,19 +38,30 @@ from textual.widgets.option_list import Option
 from textual.worker import get_current_worker
 
 from lectern import (
-    activity, aids, backdrop, citation, code, diary, documents, editor, feeds, font, github, graphics, gutenberg, leader, library, net, notebook, notes,
-    pageimages, paths, preview, randoms, sources, starts, text, theme, zotero,
+    activity, aids, backdrop, citation, code, diary, documents, editor, feeds, font, fontpicker, github, graphics, gutenberg, holdings, leader, library, net, notebook, notes,
+    mail, pageimages, paths, preview, randoms, readingthemes, sources, starts, text, theme, themepicker, zotero,
 )
 from lectern import query as queries
+from lectern import quicknote, vault as vaults, vaultpicker
 from lectern.annotations import COLOURS, Annotation, Annotations, reanchor, span_text
 from lectern.bookview import BookView
 from lectern.catalog import Book, Catalog, connect
 from lectern.notespanel import NotesPanel
 from lectern.picker import Item, PickerScreen, fuzzy
+from lectern.browserscreen import BrowserActions
+from lectern.mailscreen import MailActions
+from lectern.playgroundscreen import PlaygroundActions
 from lectern.shelf import Shelf
 from lectern.terminal import TerminalPane
+from lectern.ui import tabs as source_tabs
+from lectern.ui.interface import Interface
+from lectern.ui.tabs import SourceTabs
 
 CATALOG_MAX_AGE = timedelta(days=7)
+SHELF_KIND = "shelf"  # kind:shelf in the Library tab lists the shelf
+# The Wiki tab searches Wikipedia and Gutenberg's catalogue; kind:wiki or kind:gutenberg keep one.
+WIKI_TAB = "wikipedia"
+MIX_GUTENBERG = 10  # Gutenberg's books at most, before Wikipedia's
 
 
 # --------------------------------------------------------------------------
@@ -58,15 +69,19 @@ CATALOG_MAX_AGE = timedelta(days=7)
 # --------------------------------------------------------------------------
 
 
+IDLE_HINT = "space menu · ctrl+p commands · F1 keys"
+
+
 class ActivityBar(Static):
-    """Says what the app is waiting for."""
+    """Says what the app is waiting for; when idle, where help is."""
 
     DEFAULT_CSS = """
     ActivityBar { height: 1; padding: 0 2; color: $accent; text-style: bold; }
+    ActivityBar.idle { color: $text-muted; text-style: none; }
     """
 
     def __init__(self) -> None:
-        super().__init__("", markup=False)
+        super().__init__(IDLE_HINT, markup=False, classes="idle")
         self._shown = ""
 
     def on_mount(self) -> None:
@@ -78,7 +93,8 @@ class ActivityBar(Static):
         line = app.activities.line()
         if line != self._shown:
             self._shown = line
-            self.update(line)
+            self.set_class(not line, "idle")
+            self.update(line or IDLE_HINT)
 
 
 class BookList(OptionList):
@@ -101,8 +117,10 @@ class BookList(OptionList):
             prompt = Text(book.short_title)
             if book.authors:
                 prompt.append(f" — {book.authors}", style="dim")
-            if book.source in (*sources.WIKIS, "hn", "github", "hf") and book.subjects:
+            if book.source in (*sources.WIKIS, "hn", "github", "hf", "mail") and book.subjects:
                 prompt.append(f" — {book.subjects}", style="dim")
+            if book.source == sources.LIBRARY:  # where it is: PDF · Zotero · Calibre
+                prompt.append(f"  {sources.holdings.badge(book)}", style="cyan")
             if show_source and book.source != sources.GUTENBERG:
                 prompt.append(f"  {sources.NAMES.get(book.source, book.source)}", style="cyan")
             prompt.append(f"  {book.language}", style="italic dim")
@@ -138,6 +156,7 @@ class PreviewPane(VerticalScroll):
     DEFAULT_CSS = """
     PreviewPane { width: 45%; height: 1fr; border-left: solid $primary; padding: 0 1; display: none; }
     PreviewPane.visible { display: block; }
+    PreviewPane.narrow { width: 40%; }
     """
 
     DELAY = 0.5  # before asking a server
@@ -154,12 +173,13 @@ class PreviewPane(VerticalScroll):
         self.adapt()
 
     def adapt(self) -> None:
-        """Show or hide, by the user's choice or else the terminal's width."""
+        """Show unless the user hid it (p), or the terminal is too narrow for a list beside it."""
         app = self.app
         assert isinstance(app, LecternApp)
         choice = app.catalog.get_meta("preview", "")
-        visible = choice == "on" or (choice == "" and app.size.width >= 120)
+        visible = choice != "off" and app.size.width >= 60
         self.set_class(visible, "visible")
+        self.set_class(app.size.width < 120, "narrow")
         if visible:
             self.show(self.book)
 
@@ -373,7 +393,7 @@ class BookActions(Screen):
     BINDINGS = [
         Binding("enter", "open", "Read"),
         Binding("a", "shelve", "Add to shelf"),
-        Binding("i", "info", "Info"),
+        Binding("i", "info", "Info", show=False),
         Binding("p", "toggle_preview", "Preview"),
         Binding("question_mark", "help", "Search help", show=False),
     ]
@@ -415,62 +435,6 @@ class BookActions(Screen):
             self.app.show_info(book)  # type: ignore[attr-defined]
 
 
-class SettingsScreen(ModalScreen[bool]):
-    """Where the notes are kept."""
-
-    BINDINGS = [Binding("escape", "dismiss(False)", "Cancel")]
-
-    DEFAULT_CSS = """
-    SettingsScreen { align: center middle; }
-    SettingsScreen > Vertical {
-        width: 84; max-width: 95%; height: auto; border: round $primary; background: $surface; padding: 1 2;
-    }
-    SettingsScreen OptionList { height: auto; max-height: 8; }
-    SettingsScreen .hint { color: $text-muted; }
-    """
-
-    def compose(self) -> ComposeResult:
-        app = self.app
-        assert isinstance(app, LecternApp)
-        self.vaults = notes.detect_vaults()
-        vault = app.notes.vault
-        with Vertical():
-            yield Label("Obsidian vault for notes (empty: keep them in the data directory)")
-            yield Input(str(vault or ""), placeholder="~/path/to/vault", id="vault")
-            if self.vaults:
-                yield Label("Found on this computer (enter to fill in):", classes="hint")
-                yield OptionList(*(Option(Text(str(path))) for path in self.vaults), id="vaults")
-            yield Label("Folder inside the vault")
-            yield Input(app.notes.folder, id="folder")
-            yield Label("Folder of the notebook (topic notes, opened with space n)")
-            yield Input(notebook.folder_name(app.notes), id="notebook-folder")
-            yield Static("enter in a field saves, esc cancels", classes="hint")
-
-    @on(OptionList.OptionSelected, "#vaults")
-    def _on_vault(self, event: OptionList.OptionSelected) -> None:
-        event.stop()
-        self.query_one("#vault", Input).value = str(self.vaults[event.option_index])
-        self.query_one("#folder", Input).focus()
-
-    @on(Input.Submitted)
-    def _on_submitted(self, event: Input.Submitted) -> None:
-        event.stop()
-        app = self.app
-        assert isinstance(app, LecternApp)
-        vault = self.query_one("#vault", Input).value.strip()
-        try:
-            app.notes.configure(Path(vault) if vault else None, self.query_one("#folder", Input).value)
-            folder = self.query_one("#notebook-folder", Input).value.strip()
-            if vault and not (Path(vault).expanduser().resolve() / folder).resolve().is_relative_to(Path(vault).expanduser().resolve()):
-                raise ValueError("the notebook folder must be inside the vault")
-            app.catalog.set_meta("notebook_folder", folder or notebook.DEFAULT_FOLDER)
-        except (ValueError, OSError) as exc:
-            app.notify(str(exc), severity="error")
-            return
-        app.notify(f"Notes are kept in {vault or 'the data directory'}")
-        self.dismiss(True)
-
-
 class ReadingScreen(ModalScreen[None]):
     """The menu of the reading aids, with a sample that follows it."""
 
@@ -487,9 +451,12 @@ class ReadingScreen(ModalScreen[None]):
     ReadingScreen > Vertical {
         width: 92; max-width: 95%; height: auto; max-height: 95%; border: round $primary; background: $surface; padding: 1 2;
     }
-    ReadingScreen OptionList { height: auto; border: none; }
-    ReadingScreen #reading-sample { background: $background; padding: 1 2; margin-top: 1; height: auto; }
-    ReadingScreen .hint { color: $text-muted; margin-top: 1; }
+    ReadingScreen OptionList { height: auto; max-height: 40vh; border: none; }
+    ReadingScreen #reading-sample { background: $background; margin-top: 1; height: auto; align-horizontal: center; }
+    ReadingScreen #reading-sample.left { align-horizontal: left; }
+    ReadingScreen #sample-view { height: 6; }
+    ReadingScreen #sample-progress { height: 1; padding: 0 1; }
+    ReadingScreen .hint { color: $text-muted; }
     """
 
     SAMPLE = (
@@ -498,16 +465,26 @@ class ReadingScreen(ModalScreen[None]):
         "well fixed in the minds of the surrounding families, that he is considered as the rightful property of some one or other "
         "of their daughters."
     )
+    MORE = (
+        "“My dear Mr. Bennet,” said his lady to him one day, “have you heard that Netherfield Park is let at last?”",
+        "Mr. Bennet replied that he had not.",
+        "“But it is,” returned she; “for Mrs. Long has just been here, and she told me all about it.”",
+    )
 
     def compose(self) -> ComposeResult:
         with Vertical():
             yield Label("Reading aids")
             yield OptionList(id="reading-settings")
-            yield Static("", id="reading-sample", markup=False)
+            with Vertical(id="reading-sample"):
+                yield BookView(id="sample-view")
+                yield Static("", id="sample-progress", markup=False)
             yield Static("", id="reading-hint", classes="hint", markup=False)
 
     def on_mount(self) -> None:
         self.names = [*aids.CHOICES, *(["font"] if font.available() else [])]
+        sample = self.query_one("#sample-view", BookView)
+        sample.can_focus = False
+        sample.set_paragraphs([self.SAMPLE, *self.MORE])
         self._fill()
         options = self.query_one(OptionList)
         options.highlighted = 0
@@ -531,9 +508,25 @@ class ReadingScreen(ModalScreen[None]):
         options.clear_options()
         options.add_options([Option(row) for row in rows])
         options.highlighted = current
-        styled = aids.Aids(settings, app.get_css_variables()).apply(self.SAMPLE)
-        self.query_one("#reading-sample", Static).update(styled)
+        self._show_sample(settings)
         self.query_one("#reading-hint", Static).update("j k choose, h l change, esc closes" + ("" if settings.enabled else " — the aids are off"))
+
+    def _show_sample(self, settings: aids.Settings) -> None:
+        """The page as it would look: columns, margins, ruler and all."""
+        app = self.app
+        assert isinstance(app, LecternApp)
+        sample = self.query_one("#sample-view", BookView)
+        sample.set_aids(aids.Aids(settings, app.get_css_variables()))
+        self.query_one("#reading-sample").set_class(settings.align == "left", "left")
+        parts = []
+        if settings.paging == "pages":
+            parts.append("p. 12 of 340")
+        if settings.progress != "off":
+            left = aids.time_left(1200, 9000, settings.pace)
+            parts.append(left if settings.progress == "status" else "".join(aids.bar(0.3, 20)) + f" 30% · {left}")
+        line = self.query_one("#sample-progress", Static)
+        line.update(Text("  ·  ".join(parts), style="dim"))
+        line.display = bool(parts)
 
     def action_move(self, step: int) -> None:
         options = self.query_one(OptionList)
@@ -547,7 +540,7 @@ class ReadingScreen(ModalScreen[None]):
             app.switch_font()
             return
         settings = app.reading.step(name, direction)
-        if name not in ("enabled", "pace") and not settings.enabled:
+        if name not in ("enabled", *aids.LAYOUT) and not settings.enabled:
             settings = replace(settings, enabled=True)  # choosing one means wanting it
         app.set_reading(settings)
         self._fill()
@@ -583,7 +576,7 @@ class OpenScreen(ModalScreen[str | None]):
 
 
 class CalendarScreen(Screen):
-    """A month, with what was read, highlighted and written on each day."""
+    """A month (or a week with its tasks), with what was read, highlighted and written on each day."""
 
     BINDINGS = [
         Binding("escape,q", "app.pop_screen", "Back"),
@@ -595,6 +588,9 @@ class CalendarScreen(Screen):
         Binding("right_square_bracket,L", "month(1)", "Month after"),
         Binding("t", "today", "Today"),
         Binding("d", "daily", "Daily note"),
+        Binding("w", "toggle_agenda", "Week/agenda"),
+        Binding("r", "reading_log", "Reading log"),
+        Binding("x", "tick", "Tick task"),
     ]
 
     DEFAULT_CSS = """
@@ -604,12 +600,18 @@ class CalendarScreen(Screen):
     CalendarScreen #calendar-hint { height: 1; color: $text-muted; padding: 0 1; }
     """
 
-    MARKS = {"read": ("●", "cyan"), "highlight": ("●", "yellow"), "note": ("●", "magenta"), "daily": ("●", "green")}
+    MARKS = {
+        "task": ("◆", "red"), "read": ("●", "cyan"), "highlight": ("●", "yellow"), "note": ("●", "magenta"),
+        "daily": ("●", "green"), "vault": ("●", "blue"), "todo": ("○", "red"),
+    }
+    PRECEDENCE = ("task", "daily", "note", "highlight", "read", "vault", "todo")
 
     def __init__(self) -> None:
         super().__init__()
         self.day = datetime.now().date()
         self.days: dict = {}
+        self.listed: list[diary.Entry | None] = []  # what each line of the list opens
+        self.agenda = False
         self.title = "Calendar"
 
     def compose(self) -> ComposeResult:
@@ -617,11 +619,13 @@ class CalendarScreen(Screen):
         with Horizontal(id="calendar-body"):
             yield Static("", id="month", markup=False)
             yield OptionList(id="day-list")
-        yield Static(
-            "h l j k day/week · [ ] month · t today · d daily note · ↑ ↓ enter open · "
-            "● read  ● highlighted  ● notebook  ● daily note",
-            id="calendar-hint", markup=False,
-        )
+        hint = Text("h l j k day/week · [ ] month · t today · w week · x tick · d daily · r reading log · enter open   ")
+        for kind, label in (("read", "read"), ("highlight", "highlighted"), ("note", "notebook"), ("daily", "daily"),
+                            ("vault", "vault"), ("task", "due"), ("todo", "TODO")):
+            mark, colour = self.MARKS[kind]
+            hint.append(mark, style=colour)
+            hint.append(f" {label}  ")
+        yield Static(hint, id="calendar-hint")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -638,44 +642,75 @@ class CalendarScreen(Screen):
         self.days = diary.activity(app.conn, folder)
         vault = app.notes.vault
         if vault is not None and vault.is_dir():
-            for day, path in diary.daily_notes(vault).items():
+            daily = diary.daily_notes(vault)
+            for day, path in daily.items():
                 moment = datetime.fromtimestamp(path.stat().st_mtime).astimezone()
                 self.days.setdefault(day, []).insert(0, diary.Entry("daily", f"Daily note · {path.stem}", moment, path))
+            try:  # the notebook and the texts' notes are shown already
+                shown = [path for path in (folder, vault / app.notes.folder) if path is not None]
+                extra = diary.vault_entries(vault, set(daily.values()), shown)
+            except OSError as exc:
+                app.notify(f"Could not read the vault: {exc}", severity="warning")
+                extra = {}
+            diary.merge(self.days, extra)
         self._draw()
+
+    def _line(self, entry: diary.Entry, day_shown: bool = False) -> Text:
+        mark, colour = self.MARKS[entry.kind]
+        when = (f"{entry.when:%a %-d %b}" if day_shown else "due") if entry.kind == "task" else f"{entry.when:%H:%M}"
+        return Text.assemble((f"{mark} ", colour), (f"{when:<5}  ", "dim"), entry.label)
 
     def _draw(self) -> None:
         import calendar as months
 
         day = self.day
-        out = Text()
-        out.append(f"{day:%B %Y}\n\n", style="bold")
-        out.append(" Mo  Tu  We  Th  Fr  Sa  Su\n", style="dim")
         today = datetime.now().date()
-        for week in months.Calendar().monthdatescalendar(day.year, day.month):
+        out = Text()
+        weeks = months.Calendar().monthdatescalendar(day.year, day.month)
+        if self.agenda:
+            weeks = [next(week for week in weeks if day in week)]
+            out.append(f"Week of {weeks[0][0]:%-d %B %Y}\n\n", style="bold")
+        else:
+            out.append(f"{day:%B %Y}\n\n", style="bold")
+        out.append(" Mo  Tu  We  Th  Fr  Sa  Su\n", style="dim")
+        for week in weeks:
             for cell in week:
                 style = "reverse bold" if cell == day else ("bold underline" if cell == today else "")
-                if cell.month != day.month:
+                if cell.month != day.month and not self.agenda:
                     style += " dim"
                 out.append(f"{cell.day:>3}", style=style.strip())
                 kinds = {entry.kind for entry in self.days.get(cell, [])}
-                mark = next((self.MARKS[kind] for kind in ("daily", "note", "highlight", "read") if kind in kinds), None)
+                mark = next((self.MARKS[kind] for kind in self.PRECEDENCE if kind in kinds), None)
                 out.append(mark[0] if mark else " ", style=mark[1] if mark else "")
             out.append("\n")
         entries = self.days.get(day, [])
         counts = {kind: sum(1 for entry in entries if entry.kind == kind) for kind in self.MARKS}
         out.append(f"\n{day:%A %-d %B}\n", style="bold")
         out.append(f"{counts['read']} read · {counts['highlight']} highlights · {counts['note']} notes", style="dim")
+        if counts["task"] or counts["vault"]:
+            out.append(f"\n{counts['task']} due · {counts['vault']} vault notes", style="dim")
         self.query_one("#month", Static).update(out)
         options = self.query_one(OptionList)
         options.clear_options()
-        for entry in entries:
-            mark, colour = self.MARKS[entry.kind]
-            options.add_option(Option(Text.assemble((f"{mark} ", colour), (f"{entry.when:%H:%M}  ", "dim"), entry.label)))
-        if not entries:
-            options.add_option(Option(Text("Nothing on this day. d makes its daily note.", style="italic dim"), disabled=True))
+        self.listed = []
+        if self.agenda:
+            for heading, listed in diary.agenda(self.days, weeks[0][0], today):
+                options.add_option(Option(Text(heading, style="bold"), disabled=True))
+                self.listed.append(None)
+                for entry in listed:
+                    options.add_option(Option(Text.assemble("  ", self._line(entry, heading in ("Overdue", "Upcoming")))))
+                    self.listed.append(entry)
         else:
-            options.highlighted = 0
-        self.sub_title = f"{day:%A %-d %B %Y}"
+            for entry in entries:
+                options.add_option(Option(self._line(entry)))
+                self.listed.append(entry)
+            if not entries:
+                options.add_option(Option(Text("Nothing on this day. d makes its daily note.", style="italic dim"), disabled=True))
+                self.listed.append(None)
+        first = next((index for index, entry in enumerate(self.listed) if entry is not None), None)
+        if first is not None:
+            options.highlighted = first
+        self.sub_title = f"{day:%A %-d %B %Y}" + (" · week" if self.agenda else "")
 
     def action_move(self, days: int) -> None:
         self.day = self.day + timedelta(days=days)
@@ -692,6 +727,36 @@ class CalendarScreen(Screen):
     def action_today(self) -> None:
         self.day = datetime.now().date()
         self._draw()
+
+    def action_tick(self) -> None:
+        """Tick (or untick) the task highlighted in the list, in its note."""
+        app = self.app
+        assert isinstance(app, LecternApp)
+        index = self.query_one(OptionList).highlighted
+        entry = self.listed[index] if index is not None and index < len(self.listed) else None
+        if entry is None or entry.kind not in ("task", "todo"):
+            app.notify("Highlight a task in the list, then press x")
+            return
+        try:
+            done = vaults.toggle_task(*entry.value)
+        except OSError as exc:
+            app.notify(f"Could not change the task: {exc}", severity="error", timeout=8)
+            return
+        if done is None:
+            app.notify("That line is not a task (a TODO is ticked in its note)")
+            return
+        app.notify("Done" if done else "Not done")
+        self.reload()
+
+    def action_toggle_agenda(self) -> None:
+        self.agenda = not self.agenda
+        self._draw()
+
+    def action_reading_log(self) -> None:
+        app = self.app
+        assert isinstance(app, LecternApp)
+        if app.update_reading_log(day=self.day):
+            self.reload()
 
     def action_daily(self) -> None:
         app = self.app
@@ -712,12 +777,14 @@ class CalendarScreen(Screen):
         event.stop()
         app = self.app
         assert isinstance(app, LecternApp)
-        entries = self.days.get(self.day, [])
-        if event.option_index >= len(entries):
+        if event.option_index >= len(self.listed) or self.listed[event.option_index] is None:
             return
-        entry = entries[event.option_index]
+        entry = self.listed[event.option_index]
         if entry.kind in ("note", "daily"):
             app.open_notebook(entry.value)
+            return
+        if entry.kind in ("vault", "task", "todo"):
+            app.open_notebook(*entry.value)
             return
         book_id, paragraph = entry.value if entry.kind == "highlight" else (entry.value, None)
         book = app.catalog.find(book_id)
@@ -788,9 +855,10 @@ class NotebookScreen(Screen):
     NotebookScreen #notebook-hint { height: 1; color: $text-muted; padding: 0 1; }
     """
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, line: int | None = None) -> None:
         super().__init__()
         self.path = path
+        self.line = line
         self.server = editor.server_path()
         self.title = self._title(path)
 
@@ -815,7 +883,7 @@ class NotebookScreen(Screen):
         app = self.app
         assert isinstance(app, LecternApp)
         try:
-            self.terminal.run(editor.command(self.path, server=self.server))
+            self.terminal.run(editor.command(self.path, self.line, server=self.server))
         except (OSError, ValueError) as exc:
             app.notify(f"Could not open the editor: {exc}", severity="error", timeout=8)
             self.call_after_refresh(app.close_notebook)
@@ -926,16 +994,18 @@ class MainScreen(BookActions):
         Binding("ctrl+t", "next_source", "Next source", priority=True),
         Binding("t", "next_source", "Next source", show=False),
         Binding("T", "previous_source", "Previous source", show=False),
-        Binding("ctrl+o", "open_location", "Open URL/DOI", priority=True),
-        Binding("o", "open_location", "Open URL/DOI", show=False),
-        Binding("f", "feeds", "Feeds"),
+        Binding("ctrl+o", "open_location", "Open URL/DOI", priority=True, show=False),
+        Binding("f", "feeds", "Feeds", show=False),
+        Binding("M", "app.mail_accounts", "Mail accounts", show=False),
         Binding("backspace", "ascend", "Up", show=False),
-        Binding("comma", "app.settings", "Settings"),
-        Binding("l", "language", "Wiki language"),
-        Binding("b", "browse", "Browse"),
+        Binding("comma", "app.settings", "Settings", show=False),
+        Binding("l", "language", "Wiki language", show=False),
+        Binding("b", "browse", "Browse Gutenberg", show=False),
         Binding("s", "shelf", "Shelf"),
-        Binding("r", "refresh", "Refresh catalogue"),
-        Binding("R", "random", "Random"),
+        Binding("d", "unshelve", "Remove from shelf", show=False),
+        Binding("r", "refresh", "Refresh catalogue", show=False),
+        Binding("ctrl+r", "random", "Random texts", show=False),
+        *(Binding(str(n), f"app.tab_number({n})", f"Source tab {n}", show=False) for n in range(1, 10)),
         Binding("q", "app.quit", "Quit"),
     ]
 
@@ -956,10 +1026,16 @@ class MainScreen(BookActions):
         self._feeds: list[feeds.Feed] = []
         self._trail: list[str] = []  # searches above the present one
         self._request = 0  # number of the latest search; older answers are dropped
+        self._syncing = False  # the tabs are being rebuilt
+        self._mix: list[Book] = []  # Gutenberg's books to show first in the Wiki tab
 
     def compose(self) -> ComposeResult:
+        app = self.app
+        assert isinstance(app, LecternApp)
+        shown = app.visible_tabs()
+        self.source = source_tabs.start_tab(app.catalog.get_meta, shown)
         yield Header(show_clock=True)
-        tabs = Tabs(*(Tab(name, id=source) for source, name in sources.SEARCHABLE.items()), id="sources")
+        tabs = SourceTabs(*(Tab(source_tabs.label(source), id=source) for source in shown), active=self.source, id="sources")
         tabs.can_focus = False
         yield tabs
         yield Input(
@@ -989,11 +1065,27 @@ class MainScreen(BookActions):
         except queries.QueryError as exc:
             self.sub_title = str(exc)
             return
+        if self.source == sources.LIBRARY and query.kind == SHELF_KIND:
+            self.show_shelf(query)
+            return
+        self._mix = []
+        if self.source == WIKI_TAB:  # free reading: Gutenberg's catalogue and Wikipedia together
+            if query.kind == "gutenberg":
+                self.show_gutenberg(replace(query, kind=""))
+                return
+            if query.kind == "wiki":
+                query = replace(query, kind="")
+            elif query.words:
+                self._mix = app.catalog.search(query)[:MIX_GUTENBERG]
         if self.source != sources.GUTENBERG:
             name = sources.NAMES[self.source]
             if self.source in sources.WIKIS:
                 name += f" ({app.wiki_language})"
             subscriptions = app.feeds.list()
+            if self.source == sources.MAIL and not app.mail_accounts.list():
+                self.query_one(BookList).set_books([])
+                self.sub_title = "No mail accounts — M to add one"
+                return
             if query.empty:
                 self.start_page(name, subscriptions)
                 return
@@ -1025,6 +1117,55 @@ class MainScreen(BookActions):
         self.query_one(BookList).set_books(books)
         for pane in self.query(PreviewPane):
             pane.show(self.current_book())
+
+    def show_shelf(self, query: queries.Query) -> None:
+        """The shelf in the Library tab: what kind:shelf lists, the words narrowing it."""
+        app = self.app
+        assert isinstance(app, LecternApp)
+        entries = app.shelf.list()
+        books = holdings.matching([entry.book for entry in entries], query)
+        extra = {}
+        for entry in entries:
+            local = "saved" if paths.book_path(entry.book.id).exists() else "not downloaded"
+            extra[entry.book.id] = f"[{local}]" + (f" ¶{entry.position}" if entry.position else "")
+        results = self.query_one(BookList)
+        results.set_books(books, extra, show_source=True)
+        if not entries:
+            results.show_message("Your shelf is empty. Press a on a text to add it.")
+        self.sub_title = f"Shelf — {len(books)} of {len(entries)} texts · d removes one · a adds"
+        for pane in self.query(PreviewPane):
+            pane.show(self.current_book())
+
+    def showing_shelf(self) -> bool:
+        if self.source != sources.LIBRARY:
+            return False
+        try:
+            return queries.parse(self.query_one("#query", Input).value).kind == SHELF_KIND
+        except queries.QueryError:
+            return False
+
+    def show_query(self, source: str, text: str) -> None:
+        """A tab with a search typed in, as if by hand."""
+        box = self.query_one("#query", Input)
+        with self.prevent(Input.Changed):
+            box.value = text
+        if self.source != source:
+            self.query_one("#sources", Tabs).active = source
+            self.switch_source(source)
+        self.refresh_results()
+        self.query_one(BookList).focus()
+
+    def action_unshelve(self) -> None:
+        """Take the highlighted text off the shelf, when the shelf is listed."""
+        app = self.app
+        assert isinstance(app, LecternApp)
+        book = self.current_book()
+        if not self.showing_shelf() or book is None:
+            return
+        app.shelf.remove(book.id)
+        paths.book_path(book.id).unlink(missing_ok=True)
+        app.notify(f"Removed “{book.short_title}” from shelf")
+        self.refresh_results()
 
     @work(thread=True, exclusive=True, group="search")
     def search_online(self, request: int, source: str, query: queries.Query, language: str, subscriptions: list[feeds.Feed], name: str) -> None:
@@ -1107,6 +1248,11 @@ class MainScreen(BookActions):
             while len(found) > 50:
                 del found[next(iter(found))]
         if request == self._request and self.is_attached:
+            if self._mix and self.source == WIKI_TAB:  # Gutenberg's first, labelled
+                mix = self._mix
+                books = [*mix, *(book for book in books if book.id not in {b.id for b in mix})]
+                reasons = {**{book.id: "Gutenberg" for book in mix}, **(reasons or {})}
+                status += f" · {len(mix)} from Gutenberg"
             results = self.query_one(BookList)
             results.set_books(books, reasons)
             if not books:
@@ -1124,10 +1270,35 @@ class MainScreen(BookActions):
     def _on_changed(self) -> None:
         self._stop_timer()
         self._request += 1  # answers to the previous query are now stale
-        if self.source == sources.GUTENBERG:
+        if self.source in (sources.GUTENBERG, sources.LIBRARY):  # both local: search as you type
             self._timer = self.set_timer(self.SEARCH_DELAY, self.refresh_results, name="search")
+        elif self.source == WIKI_TAB:  # Gutenberg's part at once, Wikipedia's on enter
+            self._timer = self.set_timer(self.SEARCH_DELAY, self._preview_gutenberg, name="search")
         else:  # be gentle with other people's servers: search on enter only
             self.sub_title = f"{sources.NAMES[self.source]} — press enter to search"
+
+    def _preview_gutenberg(self) -> None:
+        self._timer = None
+        try:
+            query = queries.parse(self.query_one("#query", Input).value)
+        except queries.QueryError as exc:
+            self.sub_title = str(exc)
+            return
+        if query.kind not in ("", "gutenberg") or not query.words:
+            self.sub_title = f"{source_tabs.label(WIKI_TAB)} — press enter to search"
+            return
+        self.show_gutenberg(replace(query, kind=""), preview=query.kind != "gutenberg")
+
+    def show_gutenberg(self, query: queries.Query, preview: bool = False) -> None:
+        """The Wiki tab's Gutenberg part: the local catalogue, searched at once."""
+        app = self.app
+        assert isinstance(app, LecternApp)
+        books = app.catalog.search(query)
+        self.query_one(BookList).set_books(books, {book.id: "Gutenberg" for book in books})
+        more = " · enter searches Wikipedia too" if preview else ""
+        self.sub_title = f"Gutenberg — {len(books)} results{more}"
+        for pane in self.query(PreviewPane):
+            pane.show(self.current_book())
 
     @on(Input.Submitted, "#query")
     def _on_submitted(self) -> None:
@@ -1137,8 +1308,15 @@ class MainScreen(BookActions):
 
     @on(Tabs.TabActivated, "#sources")
     def _on_source(self, event: Tabs.TabActivated) -> None:
-        if event.tab.id and event.tab.id != self.source:
-            self.source = event.tab.id
+        # while the tabs are rebuilt, and for a tab no longer in front, nothing changes
+        if not self._syncing and event.tab.id and event.tab.id == event.tabs.active:
+            self.switch_source(event.tab.id)
+
+    def switch_source(self, source: str) -> None:
+        if source != self.source:
+            self.source = source
+            self._mix = []
+            self.app.catalog.set_meta(source_tabs.LAST_KEY, self.source)  # type: ignore[attr-defined]
             self._trail.clear()
             self.query_one(BookList).set_books([])
             self._stop_timer()
@@ -1177,10 +1355,36 @@ class MainScreen(BookActions):
     def on_screen_resume(self) -> None:
         app = self.app
         assert isinstance(app, LecternApp)
+        self.sync_tabs()
         current = app.feeds.list()
         if current != self._feeds and self.source == sources.FEEDS:
             self.refresh_results()
         self._feeds = current
+
+    @work(exclusive=True, group="tabs")
+    async def sync_tabs(self) -> None:
+        """Show the tabs the settings ask for (and Mail once there is an account)."""
+        app = self.app
+        assert isinstance(app, LecternApp)
+        wanted = app.visible_tabs()
+        tabs = self.query_one("#sources", SourceTabs)
+        if [tab.id for tab in tabs.query(Tab)] == wanted:
+            return
+        target = self.source if self.source in wanted else wanted[0]
+        self._syncing = True
+        try:
+            await tabs.clear()
+            for source in wanted:
+                await tabs.add_tab(Tab(source_tabs.label(source), id=source))
+            tabs.active = target
+        finally:
+            self.call_after_refresh(self._synced, target)
+
+    def _synced(self, target: str) -> None:
+        self._syncing = False
+        tabs = self.query_one("#sources", SourceTabs)
+        tabs.fit()
+        self.switch_source(target)
 
     def action_language(self) -> None:
         app = self.app
@@ -1234,8 +1438,9 @@ class MainScreen(BookActions):
         name = sources.NAMES.get(self.source, self.source)
         if self.source == sources.GUTENBERG:
             books = randoms.random_gutenberg(app.catalog)
-            self._show_online(self._request, books, f"{name} — {len(books)} at random (R for more)")
+            self._show_online(self._request, books, f"{name} — {len(books)} at random (ctrl+r for more)")
             return
+        self._mix = randoms.random_gutenberg(app.catalog, MIX_GUTENBERG // 2) if self.source == WIKI_TAB else []
         self.sub_title = f"{name} — picking at random…"
         self.query_one(BookList).show_message(f"Picking from {name} at random…")
         self.load_random(self._request, self.source, app.wiki_language, app.feeds.list(), name)
@@ -1259,7 +1464,7 @@ class MainScreen(BookActions):
         except Exception as exc:
             self.app.call_from_thread(self._show_online, request, [], f"{name} — random failed: {net.describe(exc)}")
             return
-        self.app.call_from_thread(self._show_online, request, books, f"{name} — {len(books)} at random (R for more)")
+        self.app.call_from_thread(self._show_online, request, books, f"{name} — {len(books)} at random (ctrl+r for more)")
 
     def action_search(self) -> None:
         inp = self.query_one(Input)
@@ -1270,7 +1475,7 @@ class MainScreen(BookActions):
         self.app.push_screen(BrowseScreen())
 
     def action_shelf(self) -> None:
-        self.app.push_screen(ShelfScreen())
+        self.app.action_open_shelf()  # type: ignore[attr-defined]
 
     def action_refresh(self) -> None:
         self.app.push_screen(CatalogScreen(), self.app._after_catalog)  # type: ignore[attr-defined]
@@ -1422,6 +1627,9 @@ class ReaderScreen(Screen):
         Binding("o", "outline", "Outline"),
         Binding("R", "toggle_aids", "Reading aids", show=False),
         Binding("P", "pacer", "Pacer", show=False),
+        Binding("L", "toggle_ruler", "Reading ruler", show=False),
+        Binding("K", "lookup", "Look up", show=False),
+        Binding("A", "read_aloud", "Read aloud, pause, go on", show=False),
         Binding("c", "comment", "Note"),
         Binding("m", "notes", "Notes panel"),
         Binding("e", "edit_notes", "Notes in editor"),
@@ -1450,6 +1658,9 @@ class ReaderScreen(Screen):
     DEFAULT_CSS = """
     ReaderScreen #body { height: 1fr; }
     ReaderScreen #page { width: 1fr; height: 1fr; align-horizontal: center; }
+    ReaderScreen #page.left { align-horizontal: left; }
+    ReaderScreen #progress { height: 1; width: 1fr; display: none; padding: 0 1; }
+    ReaderScreen #progress.shown { display: block; }
     ReaderScreen #search { display: none; }
     ReaderScreen #search.visible { display: block; }
     ReaderScreen LoadingIndicator { height: 2fr; }
@@ -1477,6 +1688,13 @@ class ReaderScreen(Screen):
         self._image_timer: Timer | None = None
         self._busy: activity.Activity | None = None
         self._busy_timer: Timer | None = None
+        self.speed = aids.SpeedMeter()  # how fast this reader reads
+        self.clock = time.monotonic
+        self.speaker = None  # reads aloud; a lookup.Speaker once wanted
+        self._spoken: list[tuple[int, int]] = []  # where the words being read aloud start
+        self._following = True  # the page goes along with the voice, until the reader scrolls away
+        self._speed_saved: float | None = None
+        self._chapters: list[int] | None = None  # paragraphs that start chapters
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
@@ -1485,6 +1703,7 @@ class ReaderScreen(Screen):
                 yield LoadingIndicator(id="loading")
                 yield Static("", id="loading-detail", markup=False)
                 yield self.view
+                yield Static("", id="progress", markup=False)
             yield NotesPanel(id="panel")
             yield TerminalPane(id="terminal")
         yield Input(placeholder="Search in book… (enter: find, esc: close)", id="search")
@@ -1576,10 +1795,12 @@ class ReaderScreen(Screen):
         self.formulas = formulas or {}
         view.pictures = {}
         language = self.language
+        view.formula_paras = set(self.formulas)
+        self._chapters = None
+        self._place_page()
         view.set_aids(self._aids())
-        view.set_paragraphs(paras, top)
-        if language:
-            view.styler = code.Styler(language, paras, code.palette(app.get_css_variables()))
+        styler = code.Styler(language, paras, code.palette(app.get_css_variables())) if language else None
+        view.set_paragraphs(paras, top, styler)
         if view.needle:
             view.matches = text.find(paras, view.needle)
             view.match_index = -1
@@ -1587,6 +1808,12 @@ class ReaderScreen(Screen):
         if not self.loaded:
             self.loaded = True
             self.set_interval(2.0, self._save_position)
+            try:
+                stored = float(app.catalog.get_meta("reading_speed", "")) or None
+            except ValueError:
+                stored = None
+            self.speed = aids.SpeedMeter(stored)  # remembered from earlier reading: already learned
+            self._speed_saved = stored
         self._pull_notes()
         self._update_status()
         self.find_page_images()
@@ -1601,7 +1828,146 @@ class ReaderScreen(Screen):
 
     def apply_aids(self) -> None:
         if self.loaded:
+            self._place_page()
             self.view.set_aids(self._aids())
+            self._update_status()
+
+    def _place_page(self) -> None:
+        """The column to the left or in the middle; a progress bar below it if wanted."""
+        app = self.app
+        assert isinstance(app, LecternApp)
+        settings = app.reading
+        self.query_one("#page").set_class(settings.align == "left", "left")
+        self.query_one("#progress").set_class(settings.progress == "bar", "shown")
+
+    def action_toggle_ruler(self) -> None:
+        """The band behind the line being read; j and k move it."""
+        app = self.app
+        assert isinstance(app, LecternApp)
+        app.set_reading(app.reading.step("ruler", 1))
+        self.notify("Reading ruler: j k move it, L hides it" if app.reading.ruler else "Reading ruler off", timeout=2)
+
+    # -- looking up and reading aloud -----------------------------------------
+
+    def _word_here(self) -> str:
+        """The selection, the word at the cursor or the pacer, the search, or the first word on the page."""
+        view = self.view
+        found = view.selected_word() or (view.selected_word_at(view.pacing) if view.pacing else "") or view.needle
+        if not found and view.lines:
+            y = view.ruler if view.ruler is not None else view._nonblank(int(view.scroll_offset.y), 1)
+            if y is not None:
+                found = view.selected_word_at((view.lines[y][0], view.starts[y]))
+        return found.strip()
+
+    def action_lookup(self, word: str = "") -> None:
+        from lectern.lookupview import LookupScreen
+
+        word = word or self._word_here()
+        if not word:
+            self.notify("Select a word to look up: v, then K")
+            return
+        view = self.view
+        place = view.cursor or view.pacing
+        near = view.cell_of(place) if place else None
+        self.app.push_screen(LookupScreen(word, aids.language_code(self.book.language), near))
+
+    @on(BookView.LookUp)
+    def _on_look_up(self, event: BookView.LookUp) -> None:
+        self.action_lookup(event.word)
+
+    def action_read_aloud(self) -> None:
+        """A: read from the top of the page, or the selection, the pacer's mark following the voice.
+
+        While reading, A pauses; when paused, A reads on; after scrolling away, A first
+        brings the page back to the voice. esc stops.
+        """
+        from lectern import lookup
+
+        app = self.app
+        assert isinstance(app, LecternApp)
+        if not self.loaded or not self.view.lines:
+            return
+        if self.speaker and (self.speaker.speaking or self.speaker.paused):
+            if self.view.selecting:
+                self.stop_reading()  # a new passage chosen: read that instead
+            elif self.speaker.speaking and not self._following:
+                self.action_follow_voice()
+                return
+            else:
+                self.action_pause_reading()
+                if self.speaker.speaking:
+                    self.action_follow_voice()
+                return
+        if self.speaker is None:
+            self.speaker = lookup.Speaker(
+                lambda index: app.call_from_thread(self._spoken_word, index), lambda: app.call_from_thread(self._spoken_all)
+            )
+        if not self.speaker.available():
+            self.notify("Reading aloud needs a speech program: install espeak-ng (or speech-dispatcher's spd-say); macOS has say", severity="warning", timeout=8)
+            return
+        view = self.view
+        selection = view.selection
+        if selection:
+            start = selection[0]
+            view.stop_selecting()
+        else:
+            y = view.ruler if view.ruler is not None else view._nonblank(int(view.scroll_offset.y), 1) or 0
+            start = (view.lines[y][0], view.starts[y])
+        words = view.words_from(start)
+        if view._pacer:
+            view.stop_pacer()
+        self._spoken = [position for position, _ in words]
+        self._following = True
+        self.speaker.speak([word for _, word in words], 0, app.reading.pace)
+        view.follow(self._spoken[0] if self._spoken else None)
+        self.notify("Reading aloud: A pauses, esc stops", timeout=3)
+
+    def action_pause_reading(self) -> None:
+        if not self.speaker:
+            return
+        if self.speaker.paused:
+            self.speaker.resume()
+            self.notify("Reading on", timeout=1)
+        elif self.speaker.speaking:
+            self.speaker.pause()
+            self.notify("Paused; A reads on, esc stops", timeout=2)
+        self._update_status()
+
+    def action_stop_reading(self) -> None:
+        self.stop_reading()
+
+    def stop_reading(self) -> None:
+        if self.speaker:
+            self.speaker.stop()
+        self.view.follow(None)
+        self._update_status()
+
+    def _spoken_word(self, index: int) -> None:
+        if not (self.speaker and self.speaker.speaking and 0 <= index < len(self._spoken) and self.is_attached):
+            return
+        view = self.view
+        if self._following and view.pacing and not view._visible(view._line_of(view.pacing)):
+            self._following = False  # the reader scrolled away: leave the page where it is
+        if self._following:
+            view.follow(self._spoken[index])
+        else:
+            view.pacing = self._spoken[index]
+            view.refresh()
+        self._update_status()
+
+    def action_follow_voice(self) -> None:
+        """Back to the word being read aloud, and keep up with it."""
+        if self.speaker and (self.speaker.speaking or self.speaker.paused):
+            self._following = True
+            self.view.follow(self.view.pacing)
+            self._update_status()
+
+    def _spoken_all(self) -> None:
+        if self.speaker and self.speaker.error:
+            self.notify(f"Reading aloud stopped: {self.speaker.error}", severity="error", timeout=6)
+        if self.is_attached:
+            self.view.follow(None)
+            self._update_status()
 
     def action_toggle_aids(self) -> None:
         app = self.app
@@ -1722,8 +2088,23 @@ class ReaderScreen(Screen):
 
     def _update_status(self) -> None:
         view = self.query_one(BookView)
+        app = self.app
+        assert isinstance(app, LecternApp)
+        progress = app.reading.progress if self.loaded and view.lines else "off"
+        left = self._time_left() if progress != "off" else ""
+        if progress == "bar":
+            self._draw_progress(left)
         if view.flash is not None:
             self.sub_title = "JUMP — " + ("type its label" if len(view.flash) == 2 else f"type two characters: {view.flash}")
+            return
+        if self.speaker and (self.speaker.speaking or self.speaker.paused):
+            if self.speaker.paused:
+                state = "paused, A reads on"
+            elif not self._following:
+                state = "A follows the voice again"
+            else:
+                state = "A pauses"
+            self.sub_title = f"{view.percent}% — reading aloud  {state}  esc stops"
             return
         if view.pacing:
             self.sub_title = f"{view.percent}% — pacer, {view.pace} words a minute  + - speed  esc stop"
@@ -1733,15 +2114,65 @@ class ReaderScreen(Screen):
             self.sub_title = f"SELECT {what} — v: anchor  enter/1-4: highlight  c: note  y: copy  esc: cancel"
             return
         status = f"{view.percent}%"
+        if view.paged and view.lines:
+            first, last, total = view.pages
+            status = f"p. {first} of {total}" if first == last else f"pp. {first}–{last} of {total}"
+        if progress == "status":
+            status += f" · {left}"
         if view.needle:
             if view.matches:
                 status += f"  match {view.match_index + 1}/{len(view.matches)} for “{view.needle}”"
             else:
                 status += f"  no matches for “{view.needle}”"
+        target = app.quote_target()
+        if target:
+            status += f"  → {target}"
         self.sub_title = status
+
+    def _chapter_starts(self) -> list[int]:
+        if self._chapters is None:
+            self._chapters = [] if self.language else text.headings(self.view.paras)
+        return self._chapters
+
+    def _time_left(self) -> str:
+        """Minutes left in the chapter and in the text, at the reader's own speed."""
+        from bisect import bisect_right
+
+        app = self.app
+        assert isinstance(app, LecternApp)
+        view = self.view
+        paras = view.paras
+        words = view.words_at()
+        chapters = self._chapter_starts()
+        para = view.lines[min(int(view.scroll_offset.y), len(view.lines) - 1)][0]
+        following = bisect_right(chapters, para)
+        chapter_end = chapters[following] if following < len(chapters) else len(paras)
+        total = view.words_before_paragraph(len(paras))
+        if not self.speed.learned:
+            return "learning your speed…"
+        wpm = self.speed.wpm or app.reading.pace
+        return aids.time_left(view.words_before_paragraph(chapter_end) - words, total - words, wpm)
+
+    def _draw_progress(self, left: str) -> None:
+        """A thin bar under the text: how far, and how long is left."""
+        app = self.app
+        assert isinstance(app, LecternApp)
+        view = self.view
+        widget = self.query_one("#progress", Static)
+        width = view.outer_size.width
+        if width and widget.styles.width != width:
+            widget.styles.width = width
+        total = view.words_before_paragraph(len(view.paras))
+        fraction = 1.0 if view.percent >= 100 else view.words_at() / total if total else 0.0
+        info = f" {round(fraction * 100)}% · {left}"
+        done, rest = aids.bar(fraction, max(4, width - 2 - len(info)))
+        colours = app.get_css_variables()
+        widget.update(Text.assemble((done, colours.get("accent", "")), (rest, "dim"), (info, "dim")))
 
     @on(BookView.Scrolled)
     def _on_scrolled(self) -> None:
+        if self.loaded and self.view.lines:
+            self.speed.observe(self.clock(), self.view.words_at())
         self._update_status()
         if self.page_images and not self._image_timer:
             self._image_timer = self.set_timer(0.6, self._choose_image)
@@ -1752,11 +2183,16 @@ class ReaderScreen(Screen):
         if self.loaded and self.view.lines:
             app.shelf.set_position(self.book.id, self.view.top_paragraph)
             app.history.set_position(self.book.id, self.view.top_paragraph)
+        if self.speed.wpm and self.speed.wpm != self._speed_saved:
+            app.catalog.set_meta("reading_speed", f"{self.speed.wpm:.1f}")
+            self._speed_saved = self.speed.wpm
 
     def on_screen_suspend(self) -> None:
         self._save_position()
 
     def on_unmount(self) -> None:
+        if self.speaker:
+            self.speaker.stop()
         self._save_position()
         self.app.show_page_image(None)  # type: ignore[attr-defined]
 
@@ -1833,6 +2269,8 @@ class ReaderScreen(Screen):
 
     @on(BookView.SelectionChanged)
     def _on_selection(self) -> None:
+        if self.speaker and (self.speaker.speaking or self.speaker.paused) and self.view.pacing is None:
+            self.speaker.stop()  # esc stopped the mark
         self._update_status()
 
     @on(BookView.Marked)
@@ -1843,6 +2281,17 @@ class ReaderScreen(Screen):
             return
         if event.action == "notebook":
             self.quote_to_notebook(self._annotate(event.start, event.end, event.quote))
+            return
+        if event.action == "chat":
+            app = self.app
+            assert isinstance(app, LecternApp)
+            from lectern import assistantscreen
+
+            if not assistantscreen.target(app):
+                self.notify("No chat is open: space k p starts or resumes one")
+                return
+            if app.quote_to_chat(self.book, self._annotate(event.start, event.end, event.quote)):
+                self.notify("Quoted into the chat; press enter there to send")
             return
         item = self._annotate(event.start, event.end, event.quote, event.colour if event.action == "highlight" else "")
         if event.action == "note":
@@ -1913,7 +2362,7 @@ class ReaderScreen(Screen):
         self.app.push_screen(PickerScreen("Outline", fuzzy(items), lambda i: "\n\n".join(paras[i : i + 12])), done)
 
     def action_half_page(self, direction: int) -> None:
-        self.view.scroll_relative(y=direction * max(1, self.view.size.height // 2), animate=False)
+        self.view.half_turn(direction)
 
     def action_focus_panel(self) -> None:
         if self.terminal.running:
@@ -2119,7 +2568,7 @@ class ReaderScreen(Screen):
             return
         if app.notes.vault is None:
             app.notify("Choose an Obsidian vault first, then press O again")
-            app.action_settings()
+            app.action_settings("notes")
             return
         path = self._note_file()
         if path:
@@ -2198,22 +2647,22 @@ class ReaderScreen(Screen):
         self.app.show_info(self.book)  # type: ignore[attr-defined]
 
     def action_line_down(self) -> None:
-        self.query_one(BookView).scroll_relative(y=1, animate=False)
+        self.query_one(BookView).line_step(1)
 
     def action_line_up(self) -> None:
-        self.query_one(BookView).scroll_relative(y=-1, animate=False)
+        self.query_one(BookView).line_step(-1)
 
     def action_page_down(self) -> None:
-        self.query_one(BookView).scroll_page_down(animate=False)
+        self.query_one(BookView).turn(1)
 
     def action_page_up(self) -> None:
-        self.query_one(BookView).scroll_page_up(animate=False)
+        self.query_one(BookView).turn(-1)
 
     def action_top(self) -> None:
-        self.query_one(BookView).scroll_home(animate=False)
+        self.query_one(BookView).to_end(False)
 
     def action_bottom(self) -> None:
-        self.query_one(BookView).scroll_end(animate=False)
+        self.query_one(BookView).to_end(True)
 
 
 # --------------------------------------------------------------------------
@@ -2221,17 +2670,20 @@ class ReaderScreen(Screen):
 # --------------------------------------------------------------------------
 
 
-class LecternApp(App[None]):
+class LecternApp(BrowserActions, PlaygroundActions, MailActions, Interface, App[None]):
     TITLE = "Lectern"
     CSS = """
     Screen { layers: base leader; }
     LecternApp.see-through BookList, LecternApp.see-through BookView, LecternApp.see-through #query,
     LecternApp.see-through BrowseScreen OptionList, LecternApp.see-through FeedsScreen OptionList,
     LecternApp.see-through NotesPanel OptionList, LecternApp.see-through NoteEditor { background: $background; }
+    LecternApp.zen Header, LecternApp.zen Footer, LecternApp.zen ActivityBar, LecternApp.zen #progress { display: none; }
     """
     BINDINGS = [
         Binding("ctrl+q", "quit", "Quit", show=False, priority=True),
         Binding("space", "leader", "Menu"),
+        Binding("f1", "keys", "Keys"),
+        Binding("Z", "zen", "Zen mode", show=False),
     ]
 
     def __init__(self, db_path: Path | None = None, location: str | None = None) -> None:
@@ -2241,6 +2693,7 @@ class LecternApp(App[None]):
         self.catalog = Catalog(self.conn)
         self.shelf = Shelf(self.conn)
         self.feeds = feeds.Feeds(self.conn)
+        self.mail_accounts = mail.Accounts(self.conn)
         self.annotations = Annotations(self.conn)
         self.notes = notes.Notes(self.conn, self.annotations)
         self.location = location
@@ -2256,9 +2709,15 @@ class LecternApp(App[None]):
         self._page_image: Path | None = None
         self._last_picker: tuple[Callable[[str], None], str] | None = None
         self.notebook_path: Path | None = None  # the note quotes go to
+        self._pending_quote: tuple[Book, Annotation, Path | None] | None = None  # waiting for a note to go to
         self.start_reasons: dict[tuple, dict[int, str]] = {}  # why a start page lists a text
 
     def on_mount(self) -> None:
+        readingthemes.register(self)
+        starts.set_arxiv_categories(self.catalog.get_meta(starts.ARXIV_KEY, ""))
+        self.set_class(self.catalog.get_meta("zen", "") == "on", "zen")
+        self.configure_websearch()
+        fontpicker.on_start(self, self._write)
         self._apply_theme()
         self.push_screen(MainScreen())
         self.update_backdrop()
@@ -2311,8 +2770,11 @@ class LecternApp(App[None]):
         self.call_from_thread(self._after_catalog, True)
 
     def notify(self, message: str, *, markup: bool = False, **kwargs) -> None:
-        """Titles may contain brackets, so messages are never markup."""
-        super().notify(message, markup=False, **kwargs)
+        """Titles may contain brackets, so messages are never markup.
+
+        Warnings and errors carry a sign, so that colour is never the only one."""
+        sign = {"warning": "! ", "error": "✗ "}.get(kwargs.get("severity", ""), "")
+        super().notify(sign + message if isinstance(message, str) else message, markup=False, **kwargs)
 
     # -- book actions ------------------------------------------------------
 
@@ -2364,20 +2826,43 @@ class LecternApp(App[None]):
         if isinstance(self.screen, ReaderScreen):
             self.screen.app_focused()
         self._apply_theme()
+        self.update_reading_log(quiet=True)
 
     def _apply_theme(self) -> None:
-        """Wear the terminal's colours if it is a kitty with modes."""
+        """Wear the chosen theme; by default the terminal's colours if it is a kitty with modes."""
         built = theme.build()
-        if built and built != self.available_themes.get(theme.NAME):
+        changed = bool(built and built != self.available_themes.get(theme.NAME))
+        if changed:
             self.register_theme(built)
             if self.theme == theme.NAME:
                 self.refresh_css(animate=False)
-            self.theme = theme.NAME
-            self.update_backdrop()
-            for screen in self.screen_stack:
-                if isinstance(screen, ReaderScreen) and screen.loaded:
-                    screen.draw_formulas()
-                    screen.apply_aids()
+        self.wear_theme(self.catalog.get_meta("theme", themepicker.AUTOMATIC), force=changed)
+
+    def wear_theme(self, name: str, force: bool = False) -> None:
+        """Put on a theme by name; the automatic choice is kitty's colours if there are any."""
+        if name == themepicker.AUTOMATIC:
+            name = theme.NAME if theme.NAME in self.available_themes else "textual-dark"
+        if name not in self.available_themes or (name == self.theme and not force):
+            return
+        self.theme = name
+        self._write(readingthemes.terminal_background(name))
+        self.update_backdrop()
+        for screen in self.screen_stack:
+            if isinstance(screen, ReaderScreen) and screen.loaded:
+                screen.draw_formulas()
+                screen.apply_aids()
+
+    def action_choose_theme(self) -> None:
+        # ANSI themes leave colours to the terminal: no contrast to compute the aids and backdrop from
+        names = sorted(name for name in self.available_themes if "ansi" not in name)
+        current = self.catalog.get_meta("theme", themepicker.AUTOMATIC)
+
+        def keep(name: str | None) -> None:
+            if name is not None:
+                self.catalog.set_meta("theme", name)
+                self.notify(f"Theme: {themepicker.label(name)}")
+
+        self.push_screen(themepicker.ThemeScreen(names, current, self.wear_theme), keep)
 
     # -- backdrop ----------------------------------------------------------
 
@@ -2486,6 +2971,7 @@ class LecternApp(App[None]):
     def forget_backdrop(self) -> None:
         """Free the images in the terminal, after the app has ended."""
         sequence = (backdrop.remove() if self._backdrop_file else "") + graphics.forget(list(self._sent.values()))
+        sequence += font.leaving() + readingthemes.leaving()  # kitty's own text size and background
         if sequence and sys.__stdout__ is not None and sys.__stdout__.isatty():
             sys.__stdout__.write(sequence)
             sys.__stdout__.flush()
@@ -2568,6 +3054,13 @@ class LecternApp(App[None]):
             if isinstance(screen, ReaderScreen):
                 screen.apply_aids()
 
+    def action_zen(self) -> None:
+        """Zen mode: only the text and the lists, no header, footer or status lines. Z again leaves it."""
+        zen = not self.has_class("zen")
+        self.set_class(zen, "zen")
+        self.catalog.set_meta("zen", "on" if zen else "")
+        self.notify("Zen mode: Z (or space a z) brings the rest back" if zen else "Zen mode off", timeout=2)
+
     def action_reading(self) -> None:
         self.push_screen(ReadingScreen())
 
@@ -2591,6 +3084,18 @@ class LecternApp(App[None]):
         self._write(font.RELOAD)
         if isinstance(self.screen, ReadingScreen):
             self.screen._fill()
+
+    def action_choose_font(self) -> None:
+        fontpicker.choose(self, self._write)
+
+    def action_font_bigger(self) -> None:
+        fontpicker.step_size(self, 1, self._write)
+
+    def action_font_smaller(self) -> None:
+        fontpicker.step_size(self, -1, self._write)
+
+    def action_font_size_reset(self) -> None:
+        fontpicker.step_size(self, 0, self._write)
 
     # -- leader menu and pickers -------------------------------------------
 
@@ -2629,11 +3134,16 @@ class LecternApp(App[None]):
 
     def action_leader(self) -> None:
         if self._leader is None:
-            reading = isinstance(self.screen, ReaderScreen)
-            self._leader = leader.LeaderMenu({**leader.READER, **leader.COMMON} if reading else leader.COMMON, self.size.width)
+            reading, main, holders = isinstance(self.screen, ReaderScreen), isinstance(self.screen, MainScreen), (self, self.screen)
+            self._leader = leader.LeaderMenu(
+                leader.menu_for(reading, main, holders), self.size.width, leader.aliases_for(reading, main, holders)
+            )
             self.screen.mount(self._leader)
 
     def _run_by_name(self, name: str) -> None:
+        if "(" in name:  # an app action with arguments, such as source('arxiv')
+            self.call_later(self.run_action, name)
+            return
         for target in (self.screen, self):
             action = getattr(target, f"action_{name}", None)
             if action:
@@ -2647,10 +3157,13 @@ class LecternApp(App[None]):
         def remember(prompt: str) -> None:
             self._last_picker = (opener, prompt)
 
-        self.push_screen(
-            PickerScreen(title, finder, show, initial=initial, remember=remember, hint=hint),
-            lambda value: chosen(value) if value is not None else None,
-        )
+        def done(value) -> None:
+            if value is None:
+                self._pending_quote = None  # no note chosen: the quote waits no longer
+            else:
+                chosen(value)
+
+        self.push_screen(PickerScreen(title, finder, show, initial=initial, remember=remember, hint=hint), done)
 
     def _pick_book(self, opener: Callable[[str], None], title: str, books: list[Book], initial: str) -> None:
         items = [
@@ -2748,7 +3261,13 @@ class LecternApp(App[None]):
             self.notify(f"Could not make the daily note: {exc}", severity="error", timeout=8)
 
     def action_open_shelf(self) -> None:
-        self.push_screen(ShelfScreen())
+        """The shelf, listed in the Library tab (kind:shelf); on a screen of its own if that tab is hidden."""
+        main = self._main()
+        if main is None or sources.LIBRARY not in self.visible_tabs():
+            self.push_screen(ShelfScreen())
+            return
+        self.action_home()
+        main.show_query(sources.LIBRARY, f"kind:{SHELF_KIND} ")
 
     def action_open_anything(self) -> None:
         self.push_screen(
@@ -2756,8 +3275,47 @@ class LecternApp(App[None]):
             lambda value: self.open_location(value) if value else None,
         )
 
-    def action_settings(self) -> None:
-        self.push_screen(SettingsScreen())
+    def action_settings(self, section: str = "") -> None:
+        """The one settings screen; on the Library tab it opens at the Library's section."""
+        from lectern.ui.settings import SettingsScreen
+
+        if not section and isinstance(self.screen, MainScreen) and self.screen.source == sources.LIBRARY:
+            section = "library"
+        self.push_screen(SettingsScreen(section), self._after_settings)
+
+    def _after_settings(self, changed: bool | None = None) -> None:
+        main = self._main()
+        if main is not None:
+            main.sync_tabs()
+
+    def action_library_settings(self) -> None:
+        self.action_settings("library")
+
+    def visible_tabs(self) -> list[str]:
+        """The source tabs shown, in order (Settings › Tabs)."""
+        return source_tabs.visible(self.catalog.get_meta, bool(self.mail_accounts.list()))
+
+    def action_library(self) -> None:
+        """Go to the Library tab, leaving the text that is open."""
+        while not isinstance(self.screen, MainScreen) and len(self.screen_stack) > 1:
+            self.pop_screen()
+        if isinstance(self.screen, MainScreen):
+            self.screen.query_one("#sources", Tabs).active = sources.LIBRARY
+
+    def action_web_search(self) -> None:
+        """Go to the Web search tab, to type a query."""
+        while not isinstance(self.screen, MainScreen) and len(self.screen_stack) > 1:
+            self.pop_screen()
+        if not isinstance(self.screen, MainScreen):
+            return
+        from lectern.ui import tabs as tab_layout
+
+        shown = [source for source, on in tab_layout.layout(self.catalog.get_meta) if on]
+        if sources.WEBSEARCH in shown:
+            self.screen.query_one("#sources", Tabs).active = sources.WEBSEARCH
+            self.screen.action_search()
+        else:
+            self.notify("The Web search tab is hidden: switch it on in Settings (,) › Tabs")
 
     def edit_outside(self, path: Path) -> bool:
         """Open a file in the Neovim around us or an editor with a window.
@@ -2884,7 +3442,7 @@ class LecternApp(App[None]):
             self._notebook_chosen, initial, "a note, or a title for a new one",
         )
 
-    def open_notebook(self, value: Path | str) -> None:
+    def open_notebook(self, value: Path | str, line: int | None = None) -> None:
         folder = self._notebook_folder()
         if folder is None:
             return
@@ -2893,18 +3451,25 @@ class LecternApp(App[None]):
         except OSError as exc:
             self.notify(f"Could not make the note: {exc}", severity="error", timeout=8)
             return
+        if self._pending_quote is not None:  # the note was chosen for a quote: finish it, stay reading
+            pending, self._pending_quote = self._pending_quote, None
+            self.notebook_path = path
+            self.quote_to_notebook(*pending)
+            return
         screen = self._notebook_screen()
         if screen is not None and screen.terminal.running:
             if screen.path != path and not screen.open(path):
                 self.notify("The notebook's editor is busy; save or close its note first", severity="warning")
                 return
+            if line:
+                editor.goto_line(screen.server, line)
         else:
             if screen is not None:
                 self.uninstall_screen("notebook")
             if self.edit_outside(path):  # the Neovim around the app, or a windowed editor
                 self.notebook_path = path
                 return
-            screen = NotebookScreen(path)
+            screen = NotebookScreen(path, line)
             self.install_screen(screen, "notebook")
         self.notebook_path = path
         if self.screen is not screen:
@@ -2920,10 +3485,15 @@ class LecternApp(App[None]):
             self.uninstall_screen("notebook")
 
     def quote_to_notebook(self, book: Book, item: Annotation, note_file: Path | None) -> None:
-        """Add a quote to the note last opened in the notebook."""
+        """Add a quote to the note last opened in the notebook.
+
+        Without one yet, the notebook's picker asks where it goes, and the quote
+        goes there once a note is chosen or made.
+        """
         path = self.notebook_path
         if path is None or not path.exists():
-            self.notify("Choose a note of the notebook first, then quote again")
+            self._pending_quote = (book, item, note_file)
+            self.notify("Choose the note this quote goes to (or name a new one)")
             self.action_notebook_pick()
             return
         folder = self._notebook_folder()
@@ -2944,6 +3514,349 @@ class LecternApp(App[None]):
             self.notify(f"Could not add the quote: {exc}", severity="error", timeout=8)
             return
         self.notify(f"Quoted in “{path.stem}”")
+        if isinstance(self.screen, ReaderScreen):
+            self.screen._update_status()
+
+    def quote_target(self) -> str:
+        """Where quotes go, for the reader's status: "RSI › Gödel machines"."""
+        path = self.notebook_path
+        if path is None:
+            return ""
+        cached = getattr(self, "_quote_target", None)
+        if cached and cached[0] == path:
+            return cached[1]
+        try:
+            folder = notebook.directory(self.notes)
+            hole = notebook.hole_of(folder, path)
+        except (OSError, ValueError):
+            hole = None
+        target = f"{hole.name} › {path.stem}" if hole is not None and hole.name != path.stem else path.stem
+        self._quote_target = (path, target)
+        return target
+
+    # -- quick notes, the reading log and the vault ------------------------
+
+    def _vault(self) -> Path | None:
+        vault = self.notes.vault
+        if vault is None or not vault.is_dir():
+            self.notify("Choose an Obsidian vault first (,)")
+            return None
+        return vault
+
+    def _reading_here(self) -> tuple[Book, int] | None:
+        """The text being read and the paragraph at the top of its page."""
+        screen = self.screen
+        if isinstance(screen, ReaderScreen) and screen.loaded and screen.view.paras:
+            return screen.book, screen.view.top_paragraph
+        return None
+
+    def _place_link(self, book: Book, paragraph: int) -> str:
+        """A link to a paragraph of a text: its highlight there, else its note file."""
+        label = f"{book.short_title} ¶{paragraph + 1}"
+        try:
+            self.notes.pull(book)
+            path = self.notes.push(book, create=True)
+        except (OSError, UnicodeDecodeError):
+            return label
+        if path is None:
+            return label
+        here = [item for item in self.annotations.list(book.id) if item.paragraph == paragraph]
+        return vaults.wiki_link(self.notes.vault, path, label, f"#^gt-{here[0].id}" if here else "")
+
+    def action_quick_note(self, inbox: bool = False) -> None:
+        """A fleeting note for today's daily note (or the inbox), from anywhere."""
+        vault = self._vault()
+        if vault is None:
+            return
+        here = self._reading_here()
+
+        def save(result: tuple[str, bool] | None) -> None:
+            if not result:
+                return
+            words, to_inbox = result
+            link = self._place_link(*here) if here else ""
+            target = vault / self.catalog.get_meta("inbox_note", diary.INBOX) if to_inbox else None
+            try:
+                path = diary.capture(vault, words, datetime.now(), link, target)
+            except OSError as exc:
+                self.notify(f"Could not save the note: {exc}", severity="error", timeout=8)
+                return
+            self.notify(f"Noted in “{path.stem}”")
+
+        self.push_screen(quicknote.QuickNoteScreen(inbox, here[0].short_title if here else ""), save)
+
+    def action_quick_inbox(self) -> None:
+        self.action_quick_note(inbox=True)
+
+    def action_capture(self) -> None:
+        self.action_quick_note()
+
+    def action_chat(self) -> None:
+        """Back to the running chat (Claude Code or OpenCode), else choose one."""
+        from lectern import assistantscreen
+
+        assistantscreen.back(self)
+
+    def action_chat_pick(self, initial: str = "") -> None:
+        """Rabbit holes and their chats: resume one, or start one."""
+        from lectern import assistantscreen
+
+        assistantscreen.pick(self, initial)
+
+    def action_ask_claude(self) -> None:
+        """A chat with Claude Code, with lectern's MCP tools and what is being read."""
+        from lectern import assistantscreen
+
+        assistantscreen.ask(self, "claude")
+
+    def action_ask_opencode(self) -> None:
+        """A chat with OpenCode, with lectern's MCP tools and what is being read."""
+        from lectern import assistantscreen
+
+        assistantscreen.ask(self, "opencode")
+
+    def quote_to_chat(self, book: Book, item: Annotation) -> bool:
+        """Paste a passage with its citation into the running chat's prompt, unsent."""
+        from lectern import assistantscreen
+
+        return assistantscreen.quote(self, book, item)
+
+    def action_agenda(self) -> None:
+        """The calendar's week, with the tasks due."""
+        screen = self.screen if isinstance(self.screen, CalendarScreen) else CalendarScreen()
+        screen.agenda = True
+        if screen is self.screen:
+            screen._draw()
+        else:
+            self.push_screen(screen)
+
+    def update_reading_log(self, quiet: bool = False, day=None) -> Path | None:
+        """Write what was read and highlighted on a day (today) into its daily note."""
+        vault = self.notes.vault
+        if vault is None or not vault.is_dir():
+            if not quiet:
+                self.notify("Choose an Obsidian vault first (,): daily notes live there")
+            return None
+        day = day or datetime.now().date()
+
+        def note_of(book_id: int) -> Path | None:
+            book = self.catalog.find(book_id)
+            try:
+                return self.notes.find(book) if book else None
+            except OSError:
+                return None
+
+        try:
+            path = diary.write_log(vault, self.conn, day, note_of)
+        except (OSError, UnicodeDecodeError, sqlite3.Error) as exc:
+            if not quiet:
+                self.notify(f"Could not write the reading log: {exc}", severity="error", timeout=8)
+            return None
+        if not quiet:
+            self.notify(f"Reading log in “{path.stem}”" if path else "Nothing read or highlighted that day")
+        return path
+
+    def action_reading_log(self) -> None:
+        self.update_reading_log()
+
+    async def action_quit(self) -> None:
+        self.update_reading_log(quiet=True)
+        await super().action_quit()
+
+    def _current_note(self) -> Path | None:
+        """The note of the text being read, else the note last opened in the notebook."""
+        if isinstance(self.screen, ReaderScreen):
+            try:
+                return self.notes.find(self.screen.book)
+            except OSError:
+                return None
+        return self.notebook_path if self.notebook_path and self.notebook_path.exists() else None
+
+    def _vault_preview(self, value) -> Text:
+        if isinstance(value, tuple) and value and value[0] == "tag":
+            return Text("\n".join(path.stem for path in value[2]))
+        if isinstance(value, tuple) and value and value[0] == "link":
+            value = (value[3], None) if value[3] else None
+            if value is None:
+                return Text("Not in the vault yet: enter makes the note in the notebook", style="dim")
+        path, line = value if isinstance(value, tuple) else (value, None)
+        content = path.read_text(encoding="utf-8", errors="replace")
+        lines = content.split("\n")
+        start = max(0, (line or 1) - 6)
+        out = Text.assemble((path.stem, "bold"), (f"  {line and f'line {line}' or ''}\n\n", "dim"))
+        for number, row in enumerate(lines[start : start + 400], start + 1):
+            out.append(row + "\n", style="reverse" if number == line else "")
+        self.highlight_words(out)
+        return out
+
+    def _vault_chosen(self, value) -> None:
+        vault = self.notes.vault
+        if isinstance(value, tuple) and value and value[0] == "obsidian":
+            target = value[1]
+            if isinstance(target, tuple) and target and target[0] == "tag":
+                return
+            if isinstance(target, tuple) and target and target[0] == "link":
+                target = (target[3], None)
+            path = target[0] if isinstance(target, tuple) else target
+            if path is None:
+                return
+            try:
+                notes.open_url(notes.obsidian_url(path))
+            except (OSError, subprocess.SubprocessError) as exc:
+                self.notify(f"Could not open Obsidian: {exc}", severity="error", timeout=8)
+            return
+        if isinstance(value, tuple) and value and value[0] == "tag":
+            self.pick_paths(f"#{value[1]}", value[2])
+        elif isinstance(value, tuple) and value and value[0] == "link":
+            self.follow_link(value[1], value[2], value[3])
+        elif vault is not None:
+            path, line = value if isinstance(value, tuple) else (value, None)
+            self.open_notebook(path, line)
+
+    def _pick_vault(self, opener: Callable[[str], None], title: str, finder, initial: str, hint: str = "") -> None:
+        def remember(prompt: str) -> None:
+            self._last_picker = (opener, prompt)
+
+        self.push_screen(
+            vaultpicker.VaultPicker(f"{title} · enter edits, ctrl+o opens in Obsidian", finder, self._vault_preview,
+                                    initial=initial, remember=remember, hint=hint),
+            lambda value: self._vault_chosen(value) if value is not None else None,
+        )
+
+    def _note_item(self, vault: Path, path: Path) -> Item:
+        folder = path.parent.relative_to(vault).as_posix() if path.parent != vault else ""
+        return Item(Text.assemble(path.stem, (f"  {folder}" if folder else "", "dim")), path.relative_to(vault).with_suffix("").as_posix(), (path, None))
+
+    def action_vault_search(self, initial: str = "") -> None:
+        """Every note of the vault by title, and every line that has the words."""
+        vault = self._vault()
+        if vault is None:
+            return
+
+        def find(prompt: str, tick) -> list[Item]:
+            paths_ = sorted(vaults.notes(vault), key=lambda path: path.stat().st_mtime, reverse=True)
+            found = fuzzy([self._note_item(vault, path) for path in paths_])(prompt, tick)
+            words = " ".join(word.strip("'^$") for word in prompt.split() if not word.startswith("!"))
+            if len(words) >= 3:
+                for path, line, text_ in vaults.grep(paths_, words, tick, 500, vault):
+                    found.append(Item(Text.assemble((f"{path.stem}:{line}  ", "dim"), text_[:200]), text_, (path, line)))
+            return found
+
+        self._pick_vault(self.action_vault_search, f"Vault · {vault.name}", find, initial, "a title, or words in the notes")
+
+    def pick_paths(self, title: str, paths_: list[Path], initial: str = "") -> None:
+        vault = self.notes.vault
+        if vault is None:
+            return
+        paths_ = sorted(paths_, key=lambda path: path.stat().st_mtime if path.exists() else 0, reverse=True)
+        self._pick_vault(lambda prompt: self.pick_paths(title, paths_, prompt), title, fuzzy([self._note_item(vault, path) for path in paths_]), initial)
+
+    def action_vault_tags(self, initial: str = "") -> None:
+        """The tags of the vault; one lists its notes."""
+        vault = self._vault()
+        if vault is None:
+            return
+
+        def find(prompt: str, tick) -> list[Item]:
+            items = [
+                Item(Text.assemble((f"#{name}", "bold"), (f"  {len(paths_)}", "dim")), name, ("tag", name, paths_))
+                for name, paths_ in vaults.tags(vaults.scan(vault)).items()
+            ]
+            return fuzzy(items)(prompt.lstrip("#"), tick)
+
+        self._pick_vault(self.action_vault_tags, f"Tags · {vault.name}", find, initial)
+
+    def action_backlinks(self, initial: str = "") -> None:
+        """The notes that link to this text's note, or to the note of the notebook."""
+        vault = self._vault()
+        if vault is None:
+            return
+        target = self._current_note()
+        if target is None or not target.is_relative_to(vault):
+            self.notify("No note of the vault here: open a text with notes, or a note of the notebook")
+            return
+
+        def find(prompt: str, tick) -> list[Item]:
+            items = []
+            for note, link in vaults.backlinks(vault, target, vaults.scan(vault)):
+                try:
+                    row = note.path.read_text(encoding="utf-8", errors="replace").split("\n")[link.line - 1].strip()
+                except (OSError, IndexError):
+                    row = ""
+                items.append(Item(Text.assemble((note.path.stem, "bold"), (f":{link.line}  ", "dim"), row[:200]), f"{note.path.stem} {row}", (note.path, link.line)))
+            return fuzzy(items)(prompt, tick)
+
+        self._pick_vault(lambda prompt: self.action_backlinks(prompt), f"Backlinks of “{target.stem}”", find, initial)
+
+    def action_follow_link(self, initial: str = "") -> None:
+        """The wiki links of the note (the one under Neovim's cursor first); one opens where it leads."""
+        vault = self._vault()
+        if vault is None:
+            return
+        source = self._current_note()
+        if source is None:
+            self.notify("No note here: open one in the notebook (space n o) or a daily note (space D)")
+            return
+        try:
+            parsed = vaults.parse(source, source.read_text(encoding="utf-8", errors="replace"))
+        except OSError as exc:
+            self.notify(f"Could not read the note: {exc}", severity="error", timeout=8)
+            return
+        screen = self._notebook_screen()
+        cursor = editor.cursor_line(screen.server, source) if screen and screen.terminal.running and screen.path == source else None
+        links = sorted(parsed.links, key=lambda link: (link.line != cursor, link.line))
+        if not links:
+            self.notify(f"“{source.stem}” has no links")
+            return
+        scanned = vaults.scan(vault)
+        if cursor is not None and sum(link.line == cursor for link in links) == 1:
+            self.follow_link(source, links[0], vaults.resolve(vault, links[0].target, source, scanned))
+            return
+        items = []
+        for link in links:
+            path = vaults.resolve(vault, link.target, source, scanned)
+            shown = link.target + link.anchor
+            items.append(Item(
+                Text.assemble(shown, (f"  {link.label}" if link.label else "", "italic"), (f"  line {link.line}", "dim"), ("" if path else "  (new)", "yellow")),
+                f"{shown} {link.label}", ("link", source, link, path),
+            ))
+        self._pick_vault(self.action_follow_link, f"Links in “{source.stem}”", fuzzy(items), initial)
+
+    def follow_link(self, source: Path, link: vaults.Link, path: Path | None) -> None:
+        """Go where a wiki link leads: a highlight opens its text, a note the editor; a new name makes a note."""
+        if path is None:
+            folder = self._notebook_folder()
+            if folder is None:
+                return
+            try:
+                path = notebook.create(folder, Path(link.target).name)
+            except OSError as exc:
+                self.notify(f"Could not make the note: {exc}", severity="error", timeout=8)
+                return
+        block = re.fullmatch(r"#\^gt-(\d+)", link.anchor)
+        book_id = notes.file_id(path)
+        if block and book_id is not None:
+            row = self.conn.execute("SELECT paragraph FROM annotations WHERE id = ? AND book_id = ?", (int(block.group(1)), book_id)).fetchone()
+            book = self.catalog.find(book_id)
+            if row and book:
+                self.open_book(book, row["paragraph"])
+                return
+        try:
+            line = vaults.anchor_line(path.read_text(encoding="utf-8", errors="replace"), link.anchor)
+        except OSError:
+            line = None
+        self.open_notebook(path, line)
+
+    def action_obsidian_note(self) -> None:
+        """Open the current note in Obsidian."""
+        path = self._current_note()
+        if path is None:
+            self.notify("No note here")
+            return
+        try:
+            notes.open_url(notes.obsidian_url(path))
+        except (OSError, subprocess.SubprocessError) as exc:
+            self.notify(f"Could not open Obsidian: {exc}", severity="error", timeout=8)
 
     # -- citations and Zotero ----------------------------------------------
 

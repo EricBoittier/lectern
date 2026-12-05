@@ -45,10 +45,10 @@ async def test_highlight_sentence_then_passage(app):
 async def test_selection_keys_do_not_leak(app):
     async with app.run_test(size=(110, 30)) as pilot:
         view = await open_reader(app, pilot)
-        await pilot.press("v", "j", "G", "a", "i", "k")
+        await pilot.press("v", "j", "G", "e", "i", "r", "k")  # reader keys: edit notes, details, download again
         await pilot.pause(0.1)
         assert isinstance(app.screen, ReaderScreen) and view.selecting
-        assert not app.shelf.contains(84)
+        assert not app.screen.terminal.running
         await pilot.press("escape")
         await pilot.pause(0.1)
         assert isinstance(app.screen, ReaderScreen) and not view.selecting

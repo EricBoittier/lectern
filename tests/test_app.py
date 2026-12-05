@@ -82,10 +82,11 @@ async def test_open_reader_search_and_shelf(app):
         assert isinstance(app.screen, MainScreen)
         assert app.shelf.get_position(84) == view.top_paragraph > 0
 
-        await pilot.press("s")
-        await pilot.pause()
-        assert isinstance(app.screen, ShelfScreen)
+        await pilot.press("s")  # the shelf: the Library tab, kind:shelf
+        await pilot.pause(0.3)
+        assert isinstance(app.screen, MainScreen) and app.screen.source == sources.LIBRARY
         assert [b.id for b in app.screen.query_one(BookList).books] == [84]
+        assert app.screen.sub_title.startswith("Shelf")
         await pilot.press("enter")
         await pilot.pause(0.5)
         assert isinstance(app.screen, ReaderScreen)
@@ -107,7 +108,9 @@ async def test_online_source_search_read_and_shelve(app, monkeypatch):
     monkeypatch.setattr(sources, "search", search)
     monkeypatch.setattr(sources, "fetch", fetch)
     async with app.run_test(size=(100, 30)) as pilot:
-        await pilot.press("ctrl+t")
+        app.action_source("wikipedia")
+        await pilot.pause()
+        app.screen.query_one("#query").focus()
         await pilot.press(*"turtle")
         await pilot.pause(0.3)
         assert app.screen.source == "wikipedia" and queries == []  # waits for enter
@@ -302,7 +305,7 @@ async def test_rabbit_hole_then_note_from_the_picker(app, monkeypatch):
 async def test_random_texts_of_the_gutenberg_tab(app):
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.press("down")  # into the list
-        await pilot.press("R")
+        await pilot.press("ctrl+r")  # R is the reading aids in the reader
         await pilot.pause(0.2)
         books = app.screen.query_one(BookList).books
         assert sorted(book.id for book in books) == [84, 1342, 2000]
@@ -322,3 +325,24 @@ async def test_calendar_shows_the_day_and_opens_what_was_read(app):
         await pilot.press("enter")
         await pilot.pause(0.5)
         assert isinstance(app.screen, ReaderScreen) and app.screen.book.id == 84
+
+
+async def test_quote_into_chat_without_a_chat_leaves_no_highlight(app):
+    async with app.run_test(size=(100, 30)) as pilot:
+        app.open_book(app.catalog.get(84))
+        await pilot.pause(0.5)
+        reader = app.screen
+        assert isinstance(reader, ReaderScreen)
+        await pilot.press("v", "a")
+        await pilot.pause()
+        assert app.annotations.list(84) == []
+        assert any("No chat is open" in str(n.message) for n in app._notifications)
+
+
+async def test_space_o_w_goes_to_web_search(app):
+    async with app.run_test(size=(120, 30)) as pilot:
+        await pilot.pause()
+        app.action_web_search()
+        await pilot.pause(0.2)
+        assert app.screen.source == "websearch"
+        assert app.screen.query_one("#query").has_focus

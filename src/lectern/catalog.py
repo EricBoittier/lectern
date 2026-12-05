@@ -115,7 +115,11 @@ class Book:
             from lectern import docs
 
             return docs.web_url(self.key)
-        if self.source == "web":
+        if self.source == "library":
+            from lectern import holdings
+
+            return holdings.web_url(self.key)
+        if self.source in ("web", "mail"):  # mail: an IMAP URL (RFC 5092)
             return self.key
         language, _, title = self.key.partition(":")
         return f"https://{language}.{self.source}.org/wiki/{quote(title.replace(' ', '_'))}"

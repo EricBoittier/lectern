@@ -147,7 +147,7 @@ def open_url(url: str) -> None:
         os.startfile(url)  # type: ignore[attr-defined]
         return
     command = ["open", url] if sys.platform == "darwin" else ["xdg-open", url]
-    subprocess.run(command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+    subprocess.run(command, check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
 
 
 class Notes:

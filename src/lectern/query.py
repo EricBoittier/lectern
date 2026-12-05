@@ -11,6 +11,8 @@
     sort:new  sort:old  sort:title
     kind:any                   Internet Archive: magazines, comics etc. too
     kind:pr issue commit user  GitHub; kind:model dataset space paper  Hugging Face
+    kind:shelf  kind:pdf epub zotero calibre notes   Library: the shelf, or one kind
+    kind:gutenberg  kind:wiki  the Wiki tab: only Gutenberg's books, or only Wikipedia
     owner/name  owner/name/folder  owner/name kind:pr   browse a GitHub repository
 """
 

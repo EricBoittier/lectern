@@ -17,6 +17,7 @@ from textual.strip import Strip
 from textual.timer import Timer
 
 from lectern import text
+from lectern import aids as reading
 from lectern.aids import Aids, reading_time
 from lectern.annotations import COLOURS, Annotation, Position, span_text
 from lectern.code import Styler
@@ -31,6 +32,21 @@ HIGHLIGHT_STYLES = {
     "pink": Style(color="black", bgcolor="#f0a6c8"),
 }
 _SENTENCE_END = re.compile(r"[.!?]+[\"'”’)\]»]*(?=\s)")
+JUSTIFY, HYPHEN = 1, 2  # how a line is drawn: spread to the full width, with a hyphen at its end
+GUTTER = 4  # between columns
+JUSTIFY_FROM = 45  # narrower columns stay ragged
+NARROWEST = 24  # a column narrower than this is not worth having
+
+
+def columns(available: int, wanted: int, width: int, gutter: int = GUTTER) -> tuple[int, int]:
+    """How many columns of what width fit: fewer and narrower ones if the window is small."""
+    for count in range(wanted, 1, -1):
+        if count * width + (count - 1) * gutter <= available:
+            return count, width
+        narrower = (available - (count - 1) * gutter) // count
+        if narrower >= NARROWEST:
+            return count, narrower
+    return 1, max(1, min(width, available))
 
 
 class BookView(ScrollView):
@@ -60,12 +76,19 @@ class BookView(ScrollView):
     class SelectionChanged(Message):
         """Selecting started, changed or ended."""
 
+    class LookUp(Message):
+        """The user wants the meaning of a word."""
+
+        def __init__(self, word: str) -> None:
+            super().__init__()
+            self.word = word
+
     class Marked(Message):
         """The user wants to do something with a passage."""
 
         def __init__(self, action: str, start: Position, end: Position, quote: str, colour: str = COLOURS[0]) -> None:
             super().__init__()
-            self.action = action  # "highlight", "note", "copy" or "notebook"
+            self.action = action  # "highlight", "note", "copy", "notebook" or "chat"
             self.start = start
             self.end = end
             self.quote = quote
@@ -96,18 +119,215 @@ class BookView(ScrollView):
         self._dragged = False
         self._wrap_width = 0
         self._pending_top: int | None = None
+        self.formula_paras: set[int] = set()  # displayed formulas shown as text: never justified
+        self.ruler: int | None = None  # the line the reading ruler is on
+        self._flags = bytearray()  # JUSTIFY and HYPHEN, by line
+        self._keys: list[tuple[int, int]] = []  # (paragraph, offset) of each line, for bisecting
+        self._wrap_key: tuple = ()
+        self._cols, self._colw, self._x0 = 1, 0, 0  # columns, their width, and where the first starts
+        self._words_before: list[int] | None = None  # words in the paragraphs before each
+        self._labels: set[int] = set()  # where jump labels are in the line drawn last
+
+    # -- layout ------------------------------------------------------------
+
+    @property
+    def settings(self) -> reading.Settings:
+        return self.aids.settings if self.aids else reading.Settings()
+
+    @property
+    def paged(self) -> bool:
+        return self.settings.paging == "pages"
+
+    @property
+    def _spread(self) -> bool:
+        """Whether columns are placed by the view rather than by the screen's layout."""
+        return self.settings.layout != "one column"
+
+    @property
+    def rows(self) -> int:
+        return max(1, self.size.height)
+
+    @property
+    def page_lines(self) -> int:
+        """Lines on the screen at once, in all columns."""
+        return self._cols * self.rows
+
+    def _arrange(self) -> None:
+        """Choose the columns for the current width."""
+        available = self._text_width()
+        settings = self.settings
+        if not self._spread:
+            self._cols, self._colw, self._x0 = 1, available, 0
+            return
+        self._cols, self._colw = columns(available, reading.COLUMNS[settings.layout], settings.width)
+        used = self._cols * self._colw + (self._cols - 1) * GUTTER
+        self._x0 = max(0, (available - used) // 2) if settings.align == "centred" else 0
+
+    def _max_top(self) -> int:
+        count, page = len(self.lines), self.page_lines
+        if self.paged:
+            return (count - 1) // page * page if count else 0
+        return max(0, count - page)
+
+    def _update_virtual(self) -> None:
+        if self._cols == 1 and not self.paged:
+            height = len(self.lines)  # as a plain scrolling text always has
+        else:
+            height = self._max_top() + self.rows
+        self.virtual_size = Size(max(self._text_width(), 1), height)
+
+    def _go(self, line: int) -> None:
+        """Scroll so that ``line`` is at the top, or to the page holding it."""
+        line = max(0, min(line, self._max_top() if self.paged else line))
+        if self.paged:
+            line = line // self.page_lines * self.page_lines
+        self.scroll_to(y=line, animate=False, force=True)
+
+    def _visible(self, y: int) -> bool:
+        top = int(self.scroll_offset.y)
+        return top <= y < top + self.page_lines
+
+    def _reveal(self, y: int, above: int = 0) -> None:
+        """Bring line ``y`` into view; ``above``: lines to keep above it when scrolling."""
+        if self.paged:
+            if not self._visible(y):
+                self._go(y)
+            return
+        top = int(self.scroll_offset.y)
+        if y < top:
+            self._go(max(0, y - above))
+        elif y >= top + self.page_lines:
+            self._go(y - self.page_lines + 1 + above)
+
+    def line_step(self, step: int) -> None:
+        """j and k: move the ruler, else scroll a line, or turn a page when paged."""
+        if self.ruler is not None and self.lines:
+            y = self._nonblank(self.ruler + step, step)
+            if y is not None:
+                self._reveal(y)
+                self.ruler = y
+                self.refresh()
+            return
+        if self.paged:
+            self.turn(step)
+        else:
+            self.scroll_relative(y=step, animate=False)
+
+    def turn(self, step: int) -> None:
+        """A page, or a whole spread of columns, forwards or back."""
+        if self.paged or self._cols > 1:
+            self._go(int(self.scroll_offset.y) + step * self.page_lines)
+        elif step > 0:
+            self.scroll_page_down(animate=False)
+        else:
+            self.scroll_page_up(animate=False)
+        self._ruler_to_top()
+
+    def half_turn(self, step: int) -> None:
+        if self.paged:
+            self.turn(step)
+        else:
+            self.scroll_relative(y=step * max(1, self.page_lines // 2), animate=False)
+
+    def to_end(self, end: bool) -> None:
+        if end:
+            self._go(self._max_top()) if self.paged or self._cols > 1 else self.scroll_end(animate=False)
+        else:
+            self.scroll_home(animate=False)
+        self._ruler_to_top()
+
+    def _nonblank(self, y: int, step: int) -> int | None:
+        """The first line from ``y`` on, in direction ``step``, that has text."""
+        step = 1 if step >= 0 else -1
+        while 0 <= y < len(self.lines) and not self.lines[y][1].strip():
+            y += step
+        return y if 0 <= y < len(self.lines) else None
+
+    def _ruler_to_top(self) -> None:
+        if self.ruler is not None and self.lines:
+            top = int(self.scroll_offset.y)
+            self.ruler = self._nonblank(top, 1) or top
+            self.refresh()
+
+    def _keep_ruler(self, moved: int) -> None:
+        """After scrolling, the ruler goes along and stays on the screen."""
+        if self.ruler is None or not self.lines:
+            return
+        top = int(self.scroll_offset.y)
+        y = self.ruler if self.paged else self.ruler + moved
+        if y < top or y >= top + self.page_lines:
+            y = top
+        y = min(y, len(self.lines) - 1)
+        found = self._nonblank(y, 1)
+        self.ruler = found if found is not None and self._visible(found) else y
+
+    def set_ruler(self, on: bool) -> None:
+        if on and self.ruler is None:
+            self.ruler = -1
+            self._keep_ruler(0)
+        elif not on:
+            self.ruler = None
+        self.refresh()
+
+    # -- words and progress --------------------------------------------------
+
+    def words_at(self, y: int | None = None) -> int:
+        """Words of the text before line ``y`` (by default the top of the screen)."""
+        if not self.lines:
+            return 0
+        if self._words_before is None:
+            counts, total = [], 0
+            for para in self.paras:
+                counts.append(total)
+                total += len(para.split())
+            counts.append(total)
+            self._words_before = counts
+        y = min(int(self.scroll_offset.y) if y is None else y, len(self.lines) - 1)
+        para = self.lines[y][0]
+        length = len(self.paras[para]) or 1
+        within = (self._words_before[para + 1] - self._words_before[para]) * min(1.0, self.starts[y] / length)
+        return self._words_before[para] + round(within)
+
+    def words_before_paragraph(self, para: int) -> int:
+        self.words_at(0)
+        assert self._words_before is not None
+        return self._words_before[max(0, min(para, len(self.paras)))]
+
+    @property
+    def pages(self) -> tuple[int, int, int]:
+        """The first and last page on the screen, and how many there are."""
+        rows, count = self.rows, max(1, len(self.lines))
+        first = int(self.scroll_offset.y) // rows + 1
+        total = (count - 1) // rows + 1
+        return first, min(total, first + self._cols - 1), total
 
     # -- content -----------------------------------------------------------
 
-    def set_paragraphs(self, paras: list[str], top_paragraph: int = 0) -> None:
+    def set_paragraphs(self, paras: list[str], top_paragraph: int = 0, styler: Styler | None = None) -> None:
         self.paras = paras
-        self.styler = None
+        self.styler = styler
         self.cursor = self.anchor = self._mouse_from = self.flash = None
         self._targets = {}
+        self._words_before = None
         if self._pacer:
             self.stop_pacer()
         self._pending_top = top_paragraph
         self._rewrap()
+
+    def _relayout(self) -> None:
+        """Follow a change of size or settings, wrapping again only if the lines change."""
+        if not self.paras or self._text_width() <= 0:
+            return
+        self._arrange()
+        if self._layout_key() != self._wrap_key:
+            self._rewrap()
+            return
+        top = int(self.scroll_offset.y)
+        self._mark_lines()
+        self._update_virtual()
+        if self.paged and top % self.page_lines:
+            self._go(top)
+        self.refresh()
 
     def _rewrap(self) -> None:
         """Wrap to the current width, keeping the top paragraph in place.
@@ -115,19 +335,58 @@ class BookView(ScrollView):
         Does nothing until the widget has been laid out with a real width;
         ``on_resize`` calls back once it has.
         """
-        width = self._text_width()
-        if width <= 0:
+        if self._text_width() <= 0:
             return
-        top = self._pending_top if self._pending_top is not None else self.top_paragraph
+        # the place to keep: the start of the top line, which rewrapping moves elsewhere
+        if self._pending_top is not None or not self.lines:
+            anchor: Position = (self._pending_top or 0, 0)
+        else:
+            y = min(int(self.scroll_offset.y), len(self.lines) - 1)
+            anchor = (self.lines[y][0], self.starts[y])
         self._pending_top = None
+        self._arrange()
+        width = self._colw
         self._wrap_width = width
-        self.lines = self._spaced(text.wrap(self.paras, width))
+        self._wrap_key = self._layout_key()
+        breaks = None
+        if self.settings.hyphens and not self.styler and self.aids:
+            breaks = reading.hyphenation(self.aids.language)
+        self.lines = self._spaced(text.wrap(self.paras, width, breaks))
         self._place_pictures(width)
         self.starts = text.line_starts(self.paras, self.lines)
-        self.virtual_size = Size(width, len(self.lines))
-        self.scroll_to_paragraph(top)
+        self._keys = [(para, start) for (para, _), start in zip(self.lines, self.starts)]
+        self._mark_lines()
+        self._update_virtual()
+        if anchor[1]:
+            self._go(self._line_of(anchor))
+            self._keep_ruler(0)
+        else:
+            self.scroll_to_paragraph(anchor[0])
         self.refresh()
         self.post_message(self.Scrolled())
+
+    def _mark_lines(self) -> None:
+        """Which lines are justified and which end in a hyphen: prose, never the last line."""
+        settings = self.settings
+        flags = bytearray(len(self.lines))
+        justify = settings.justify and self._colw >= JUSTIFY_FROM  # narrow columns justify badly
+        if (justify or settings.hyphens) and not self.styler:
+            current, later, prose = -1, False, False
+            for y in range(len(self.lines) - 1, -1, -1):
+                para, line = self.lines[y]
+                if para != current:
+                    current, later = para, False
+                    prose = "\n" not in self.paras[para] and para not in self.pictures and para not in self.formula_paras
+                if not line.strip():
+                    continue
+                if later and prose:
+                    flag = JUSTIFY if justify else 0
+                    end, content = self.starts[y] + len(line), self.paras[para]
+                    if settings.hyphens and end < len(content) and not content[end].isspace() and not line.endswith(("-", "‐", "–", "—", "/")):
+                        flag |= HYPHEN
+                    flags[y] = flag
+                later = True
+        self._flags = flags
 
     def _spaced(self, lines: list[tuple[int, str]]) -> list[tuple[int, str]]:
         """With a blank line between the lines of prose, if that is wanted."""
@@ -148,18 +407,25 @@ class BookView(ScrollView):
     def set_aids(self, aids: Aids | None) -> None:
         """Change the reading aids, keeping the place."""
         on = aids is not None and aids.settings.enabled
-        before = self._layout_key()
         self.aids = aids
-        self.styles.max_width = aids.settings.width if on and aids else 92
+        settings = self.settings
+        margin = reading.MARGINS[settings.margins]
+        if self._spread:
+            self.styles.max_width = "100%"  # the view places its columns itself
+        else:
+            self.styles.max_width = (settings.width if on else 92) + 2 * (margin - 1)
+        self.styles.padding = (0, margin)
         if aids:
             self.pace = aids.settings.pace
-        if self.paras and self._layout_key() != before:
-            self._rewrap()
+        self.set_ruler(settings.ruler)
+        self._relayout()
         self.refresh()
 
     def _layout_key(self) -> tuple:
-        settings = self.aids.settings if self.aids else None
-        return (settings.enabled and settings.spacing == "double") if settings else False,
+        """What the wrapped lines depend on."""
+        settings = self.settings
+        double = settings.enabled and settings.spacing == "double"
+        return self._colw, double, settings.hyphens, self.aids.language if self.aids else "", self.styler is not None
 
     def _in_focus(self, y: int) -> bool:
         """Whether a line is the one, or in the paragraph, to concentrate on."""
@@ -167,6 +433,8 @@ class BookView(ScrollView):
         focus = self.aids.settings.focus
         if self.pacing:
             centre = self._line_of(self.pacing)
+        elif self.ruler is not None:
+            centre = self.ruler
         elif self.cursor:
             centre = self._line_of(self.cursor)
         else:
@@ -200,11 +468,32 @@ class BookView(ScrollView):
             return
         para, start = self.pacing
         word = self.paras[para][start : self._word_end(self.pacing)]
-        y, top, height = self._line_of(self.pacing), int(self.scroll_offset.y), self.size.height
-        if y >= top + height * 3 // 4 or y < top:
-            self.scroll_to(y=max(0, y - height // 4), animate=False, force=True)
-        self.refresh()
+        self._show_pacing()
         self._pacer = self.set_timer(reading_time(word, self.pace), self._pace_next)
+
+    def follow(self, position: Position | None) -> None:
+        """Put the pacer's mark on a word read aloud elsewhere, or take it away."""
+        if self._pacer:
+            self._pacer.stop()
+            self._pacer = None
+        self.pacing = position
+        if position is None:
+            self.refresh()
+        else:
+            self._show_pacing()
+
+    def _show_pacing(self) -> None:
+        """Keep the pacer's word on the screen, and the ruler on its line."""
+        assert self.pacing is not None
+        y, top, height = self._line_of(self.pacing), int(self.scroll_offset.y), self.size.height
+        if self.paged or self._cols > 1:
+            if not self._visible(y):
+                self._go(y)
+        elif y >= top + height * 3 // 4 or y < top:
+            self.scroll_to(y=max(0, y - height // 4), animate=False, force=True)
+        if self.ruler is not None:
+            self.ruler = y
+        self.refresh()
 
     def _pace_next(self) -> None:
         following = self._next_word(self.pacing, 1) if self.pacing else None
@@ -259,8 +548,7 @@ class BookView(ScrollView):
         return self.size.width - self.styles.scrollbar_size_vertical
 
     def on_resize(self) -> None:
-        if self.paras and self._text_width() != self._wrap_width:
-            self._rewrap()
+        self._relayout()
 
     # -- position ----------------------------------------------------------
 
@@ -269,13 +557,21 @@ class BookView(ScrollView):
         if not self.lines:
             return 0
         y = min(int(self.scroll_offset.y), len(self.lines) - 1)
+        if self.paged:
+            # the first paragraph that starts on the page, so that going back to it finds this page
+            for line in range(y, min(y + self.page_lines, len(self.lines))):
+                if line == 0 or self.lines[line - 1][0] != self.lines[line][0]:
+                    return self.lines[line][0]
         return self.lines[y][0]
 
     @property
     def percent(self) -> int:
         if not self.lines:
             return 0
-        span = len(self.lines) - self.size.height
+        if self._cols == 1 and not self.paged:
+            span = len(self.lines) - self.size.height
+        else:
+            span = self._max_top()
         if span <= 0:
             return 100
         return min(100, round(100 * self.scroll_offset.y / span))
@@ -283,22 +579,30 @@ class BookView(ScrollView):
     def scroll_to_paragraph(self, index: int) -> None:
         y = bisect_left(self.lines, index, key=lambda line: line[0])
         if y < len(self.lines):
-            self.scroll_to(y=y, animate=False, force=True)
+            self._go(y)
         else:
-            self.scroll_end(animate=False)
+            self.to_end(True)
+        self._keep_ruler(0)
 
     def scroll_to_position(self, position: Position) -> None:
         """Bring a position into view, with some context above it."""
         if self.lines:
-            self.scroll_to(y=max(0, self._line_of(position) - 3), animate=False, force=True)
+            self._go(self._line_of(position) - (0 if self.paged else 3))
 
     def watch_scroll_y(self, old_value: float, new_value: float) -> None:
+        if self.paged and self.lines and int(new_value) % self.page_lines:
+            # the wheel and the scrollbar turn whole pages
+            page = self.page_lines
+            forward = new_value > old_value
+            self._go((int(new_value) // page + forward) * page)
+            return
         super().watch_scroll_y(old_value, new_value)
+        self._keep_ruler(int(new_value) - int(old_value))
         self.post_message(self.Scrolled())
 
     def _line_of(self, position: Position) -> int:
         """The index of the line that shows a position."""
-        keys = [(para, start) for (para, _), start in zip(self.lines, self.starts)]
+        keys = self._keys if len(self._keys) == len(self.lines) else [(para, start) for (para, _), start in zip(self.lines, self.starts)]
         y = max(0, bisect_right(keys, position) - 1)
         while y > 0 and not self.lines[y][1].strip() and self.lines[y - 1][0] == self.lines[y][0]:
             y -= 1  # not the blank line after a paragraph
@@ -309,8 +613,13 @@ class BookView(ScrollView):
         if not 0 <= y < len(self.lines):
             return None
         para, line = self.lines[y]
+        gaps = self._gaps(y)
         index, cells = 0, 0
         for index, char in enumerate(line):
+            cells += gaps.get(index, 0)
+            if cells > column:  # in the spaces added to justify: the space before
+                index -= 1
+                break
             cells += cell_len(char)
             if cells > column:
                 break
@@ -318,6 +627,44 @@ class BookView(ScrollView):
             index = len(line)
         indent = len(line) - len(line.lstrip())
         return para, self.starts[y] + max(0, index - indent)
+
+    def _gaps(self, y: int) -> dict[int, int]:
+        """Spaces added before characters of line ``y`` to justify it."""
+        flag = self._flags[y] if y < len(self._flags) else 0
+        if not flag & JUSTIFY:
+            return {}
+        return text.justify_gaps(self.lines[y][1], self._colw - (1 if flag & HYPHEN else 0), y % 2 == 0)
+
+    def _cell(self, x: int, row: int) -> tuple[int, int]:
+        """The line shown at a cell of the content region, and the column within that line."""
+        top = int(self.scroll_offset.y)
+        if self._cols == 1 and not self._x0:
+            return top + row, x
+        x -= self._x0
+        if x < 0:
+            return top + row, 0
+        column = min(x // (self._colw + GUTTER), self._cols - 1)
+        return top + column * self.rows + row, min(x - column * (self._colw + GUTTER), self._colw)
+
+    def cell_of(self, position: Position) -> tuple[int, int] | None:
+        """Where on the screen a position is shown (x, y), or None if it is not."""
+        if not self.lines:
+            return None
+        y = self._line_of(position)
+        if not self._visible(y):
+            return None
+        index = y - int(self.scroll_offset.y)
+        column, row = divmod(index, self.rows)
+        line = self.lines[y][1]
+        at = max(0, position[1] - self.starts[y]) + len(line) - len(line.lstrip())
+        gaps = self._gaps(y)
+        x = cell_len(line[:at]) + sum(extra for place, extra in gaps.items() if place <= at)
+        region = self.content_region
+        return region.x + self._x0 + column * (self._colw + GUTTER) + x, region.y + row
+
+    def position_at_cell(self, x: int, row: int) -> Position | None:
+        """The position shown at a cell of the content region."""
+        return self._position_at(*self._cell(x, row))
 
     # -- search ------------------------------------------------------------
 
@@ -346,8 +693,8 @@ class BookView(ScrollView):
     def centre(self, position: Position) -> None:
         """Scroll a position to the middle of the page."""
         if self.lines:
-            y = self._line_of(position) - self.size.height // 2
-            self.scroll_to(y=max(0, y), animate=False, force=True)
+            y = self._line_of(position)
+            self._go(y if self.paged else max(0, y - self.page_lines // 2))
 
     def clear_search(self) -> None:
         self.needle, self.matches, self.match_index = "", [], -1
@@ -408,11 +755,7 @@ class BookView(ScrollView):
     def _set_cursor(self, position: Position, scroll: bool = True) -> None:
         self.cursor = self._word_start(position)
         if scroll:
-            y, top, height = self._line_of(self.cursor), int(self.scroll_offset.y), self.size.height
-            if y < top:
-                self.scroll_to(y=y, animate=False, force=True)
-            elif y >= top + height:
-                self.scroll_to(y=y - height + 1, animate=False, force=True)
+            self._reveal(self._line_of(self.cursor))
         self.refresh()
         self.post_message(self.SelectionChanged())
 
@@ -517,7 +860,7 @@ class BookView(ScrollView):
         fold = str if smartcase(needle) else str.lower
         top = int(self.scroll_offset.y)
         found: list[Position] = []
-        for y in range(top, min(top + self.size.height, len(self.lines))):
+        for y in range(top, min(top + self.page_lines, len(self.lines))):
             para, line = self.lines[y]
             hay = fold(line)
             indent = len(line) - len(line.lstrip())
@@ -589,10 +932,40 @@ class BookView(ScrollView):
             self._mark("copy")
         elif key == "n":
             self._mark("notebook")
-        elif key in ("tab", "shift+tab") or key.startswith("ctrl+"):
-            return
+        elif key == "a":
+            self._mark("chat")
+        elif key == "K":
+            self.post_message(self.LookUp(self.selected_word()))
+        elif key in ("tab", "shift+tab", "A") or key.startswith("ctrl+"):
+            return  # A: the screen reads aloud from the selection
         event.stop()
         event.prevent_default()
+
+    def selected_word(self) -> str:
+        """The selected passage, or the word at the cursor."""
+        selection = self.selection
+        if selection is None or self.cursor is None:
+            return ""
+        if self.anchor:
+            return " ".join(span_text(self.paras, *selection).split())
+        return self.selected_word_at(self.cursor)
+
+    def selected_word_at(self, position: Position) -> str:
+        """The word at or just after a position, without its punctuation."""
+        para, offset = position
+        match = re.search(r"[^\W_]+(?:['’][^\W_]+)*", self.paras[para][offset:])
+        return match.group(0) if match else ""
+
+    def words_from(self, position: Position, limit: int = 20000) -> list[tuple[Position, str]]:
+        """The words of the text from a position on, with where each starts."""
+        para, offset = self._word_start(position)
+        out: list[tuple[Position, str]] = []
+        while para < len(self.paras) and len(out) < limit:
+            for match in re.finditer(r"\S+", self.paras[para]):
+                if match.start() >= offset:
+                    out.append(((para, match.start()), match.group(0)))
+            para, offset = para + 1, 0
+        return out[:limit]
 
     def _mark(self, action: str, colour: str = COLOURS[0]) -> None:
         selection = self.selection
@@ -608,7 +981,7 @@ class BookView(ScrollView):
         offset = event.get_content_offset(self)
         if offset is None:
             return None
-        return self._position_at(offset.y + int(self.scroll_offset.y), offset.x)
+        return self.position_at_cell(offset.x, offset.y)
 
     def on_mouse_down(self, event: events.MouseDown) -> None:
         if event.button != 1:
@@ -634,6 +1007,13 @@ class BookView(ScrollView):
             self._mouse_from = None
             if not self._dragged and self.selecting:  # a plain click cancels
                 self.stop_selecting()
+            elif not self._dragged and self.ruler is not None:  # a click moves the ruler
+                offset = event.get_content_offset(self)
+                if offset is not None:
+                    y = self._cell(offset.x, offset.y)[0]
+                    if 0 <= y < len(self.lines) and self.lines[y][1].strip():
+                        self.ruler = y
+                        self.refresh()
 
     # -- rendering ---------------------------------------------------------
 
@@ -642,13 +1022,50 @@ class BookView(ScrollView):
         index = y + int(scroll_y)
         width = self.scrollable_content_region.width
         base = self.rich_style
-        if index >= len(self.lines):
-            strip = Strip.blank(width, base)
-        elif index in self._picture_rows:
-            strip = self._picture_strip(index, base).adjust_cell_length(width, base)
+        if self._cols == 1 and not self._x0:
+            strip = self._line_strip(index, base, width)
         else:
-            strip = Strip(self._segments(index, base)).adjust_cell_length(width, base)
+            segments = [Segment(" " * self._x0, base)] if self._x0 else []
+            for column in range(self._cols):
+                if column:
+                    segments.append(Segment(" " * GUTTER, base))
+                segments += list(self._line_strip(index + column * self.rows, base, self._colw))
+            strip = Strip(segments).adjust_cell_length(width, base)
         return self._on_backdrop(strip, y, base) if self.backdrop else strip
+
+    def _line_strip(self, index: int, base: Style, width: int) -> Strip:
+        """Line ``index`` of the text, ``width`` cells wide."""
+        if index >= len(self.lines):
+            return Strip.blank(width, base)
+        if index in self._picture_rows:
+            return self._picture_strip(index, base).adjust_cell_length(width, base)
+        if index == self.ruler and self.aids:
+            base = base + self.aids.ruler
+        return Strip(self._spread_out(self._segments(index, base), index, base)).adjust_cell_length(width, base)
+
+    def _spread_out(self, segments: list[Segment], index: int, base: Style) -> list[Segment]:
+        """Justify a line: widen its spaces; and show the hyphen of a word split at its end."""
+        flag = self._flags[index] if index < len(self._flags) else 0
+        if not flag:
+            return segments
+        gaps = self._gaps(index)
+        out: list[Segment] = []
+        position = 0
+        for segment in segments:
+            content, style = segment.text, segment.style
+            end = position + len(content)
+            done = 0
+            for at in sorted(at for at in gaps if position < at <= end):
+                out.append(Segment(content[done : at - position], style))
+                plain = at - 1 in self._labels and base  # not the colour of a jump label
+                out.append(Segment(" " * gaps[at], plain or style))  # like the space before it
+                done = at - position
+            out.append(Segment(content[done:], style))
+            position = end
+        if flag & HYPHEN and segments:
+            labelled = len(self.lines[index][1]) - 1 in self._labels
+            out.append(Segment("-", base if labelled else segments[-1].style))
+        return [segment for segment in out if segment.text]
 
     def _picture_strip(self, index: int, base: Style) -> Strip:
         picture, row = self._picture_rows[index]
@@ -701,7 +1118,10 @@ class BookView(ScrollView):
             base_spans = []
         layers: list[tuple[int, int, Style]] = [(start + shift, end + shift, style) for start, end, style in base_spans]
         aids = self.aids if self.aids and self.aids.settings.enabled else None
-        if aids and aids.settings.focus != "off" and not self._in_focus(index):
+        if self.ruler is not None and self.aids:
+            if index != self.ruler:  # the ruler: everything else steps back
+                layers.append((0, len(line), self.aids.faint + Style(bold=False)))
+        elif aids and aids.settings.focus != "off" and not self._in_focus(index):
             layers.append((0, len(line), aids.faint + Style(bold=False)))
         layers += [
             (start + shift, end + shift, style) for start, end, style in self._highlights.get(para, ())
@@ -727,17 +1147,19 @@ class BookView(ScrollView):
                 layers.append((self.cursor[1] + shift, self._word_end(self.cursor) + shift, Style(reverse=True, bold=True)))
         if self.pacing and para == self.pacing[0] and self.aids:
             layers.append((self.pacing[1] + shift, self._word_end(self.pacing) + shift, self.aids.pacer))
+        # a label goes two cells into its match, or on its last letter at the end of a line
         labels = {
-            target[1] + shift + 2: label
+            min(target[1] + shift + 2, len(line) - 1): (label, target[1] + shift)
             for label, target in self._targets.items()
             if target[0] == para and indent <= target[1] + shift <= len(line) - 2
             and self.starts[index] <= target[1] < self.starts[index] + len(line)
         }
+        self._labels = set(labels)
         if labels:
-            chars = list(line.ljust(max(labels) + 1))
-            for at, label in labels.items():
+            chars = list(line)
+            for at, (label, start) in labels.items():
                 chars[at] = label
-                layers.append((at - 2, at, Style(bold=True, underline=True)))
+                layers.append((start, at, Style(bold=True, underline=True)))
                 layers.append((at, at + 1, Style(color="black", bgcolor="#ff5fd7", bold=True)))
             line = "".join(chars)
         layers = [(max(a, indent), min(b, len(line)), style) for a, b, style in layers]

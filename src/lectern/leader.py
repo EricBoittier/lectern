@@ -1,4 +1,8 @@
-"""The menu behind the space bar, in the manner of which-key."""
+"""The menu behind the space bar, in the manner of which-key.
+
+Each screen draws at most ten top-level entries. Keys of earlier versions
+live on in ``ALIASES``: they still run their action but are not drawn.
+"""
 
 from __future__ import annotations
 
@@ -7,19 +11,35 @@ from textual.widgets import Static
 
 Menu = dict[str, tuple[str, "str | Menu"]]
 
+MAX_TOP = 10  # top-level entries drawn on any one screen
+
+PLAYGROUND: Menu = {
+    "p": ("back to the playground", "playground"),
+    "o": ("projects", "playground_open"),
+    "n": ("new from a template", "playground_new"),
+    "r": ("run", "playground_run"),
+    "t": ("try the code on this page", "try_this"),
+}
 READER: Menu = {
-    "e": ("notes in editor", "edit_notes"),
-    "E": ("text in editor", "edit_text"),
-    "m": ("notes panel", "notes"),
-    "slash": ("search in text", "search"),
-    "x": ("text", {
+    "x": ("this text", {
         "s": ("outline", "outline"),
-        "r": ("download again", "reload"),
-        "i": ("details", "info"),
-        "o": ("open in Obsidian", "obsidian"),
+        "l": ("look up word", "lookup"),
+        "a": ("read aloud", {
+            "a": ("start, pause or go on (A)", "read_aloud"),
+            "f": ("follow the voice again", "follow_voice"),
+            "s": ("stop (esc)", "stop_reading"),
+        }),
+        "u": ("reading ruler", "toggle_ruler"),
         "f": ("formulas: pictures/text", "toggle_formulas"),
-        "c": ("BibTeX of this text", "cite_text"),
-        "z": ("add this text to Zotero", "zotero_text"),
+        "e": ("notes in editor", "edit_notes"),
+        "E": ("text in editor", "edit_text"),
+        "m": ("notes panel", "notes"),
+        "o": ("its note in Obsidian", "obsidian"),
+        "i": ("details", "info"),
+        "r": ("download again", "reload"),
+        "p": ("email this paragraph", "mail_selection"),
+        "n": ("email the notes of this text", "mail_notes"),
+        "h": ("message as HTML in browser", "mail_open_html"),
     }),
 }
 COMMON: Menu = {
@@ -30,45 +50,275 @@ COMMON: Menu = {
         "r": ("recent", "find_recent"),
         "n": ("notes and highlights", "find_notes"),
         "t": ("TODOs in notes", "find_todos"),
-        "k": ("keys", "show_help_panel"),
         "full_stop": ("resume last search", "resume"),
+        "s": ("vault: notes and their text", "vault_search"),
+        "number_sign": ("vault: tags", "vault_tags"),
+        "b": ("backlinks of this note or text", "backlinks"),
     }),
-    "n": ("notebook", {
-        "n": ("back to the note", "notebook"),
-        "o": ("rabbit holes and notes", "notebook_pick"),
+    "j": ("jot a quick note", "quick_note"),
+    "n": ("notes", {
+        "q": ("quote paragraph into the note", "quote_paragraph"),
+        "o": ("notebook: rabbit holes and notes", "notebook_pick"),
         "h": ("this rabbit hole", "notebook_hole"),
-        "q": ("quote selection or paragraph", "quote_paragraph"),
+        "n": ("back to the note", "notebook"),
+        "d": ("today's daily note", "daily_note"),
+        "r": ("reading log in the daily note", "reading_log"),
+        "l": ("links in this note", "follow_link"),
+        "O": ("open this note in Obsidian", "obsidian_note"),
+        "m": ("email the notebook note", "mail_notebook"),
     }),
-    "c": ("citations", {
+    "c": ("cite", {
         "t": ("BibTeX of this text", "cite_text"),
         "s": ("BibTeX of the shelf", "cite_shelf"),
         "a": ("BibTeX of everything", "cite_all"),
         "z": ("this text to Zotero", "zotero_text"),
         "Z": ("the shelf to Zotero", "zotero_all"),
         "f": ("find in Zotero and read", "zotero_search"),
+        "m": ("email BibTeX of this text", "mail_bibtex"),
+    }),
+    "o": ("open / web", {
+        "o": ("open URL, DOI or arXiv", "open_anything"),
+        # the browser's entries, shown once their actions exist
+        "w": ("search the web", "web_search"),
+        "b": ("browser bookmarks and history", "browser_bookmarks"),
+        "t": ("open browser tabs", "browser_tabs"),
+        "s": ("send this to the browser", "open_in_browser"),
+    }),
+    "k": ("AI chats", {
+        # shown once the assistants exist
+        "k": ("back to the chat", "chat"),
+        "p": ("chats by rabbit hole", "chat_pick"),
+        "q": ("quote paragraph into the chat", "quote_to_chat"),
+    }),
+    "g": ("go to", {
+        "h": ("the lists (home)", "home"),
+        "s": ("shelf (in the Library)", "open_shelf"),
+        "c": ("calendar", "calendar"),
+        "f": ("feeds", "feeds"),
+        "r": ("the last text", "restore"),
+        # places other parts add; shown once their action or tab exists
+        "l": ("library", "source('library')"),
+        "m": ("mail", "source('mail')"),
+        "a": ("agenda", "agenda"),
+        "p": ("playground", PLAYGROUND),
+    }),
+    "a": ("appearance", {
+        "t": ("colour theme", "choose_theme"),
+        "f": ("typeface (kitty)", "choose_font"),
+        "plus": ("bigger text (kitty)", "font_bigger"),
+        "minus": ("smaller text (kitty)", "font_smaller"),
+        "0": ("kitty's own text size", "font_size_reset"),
+        "r": ("reading aids", "reading"),
+        "z": ("zen mode (Z)", "zen"),
+        "b": ("background", {
+            "o": ("off", "background_off"),
+            "t": ("translucent", "background_transparent"),
+            "i": ("image", "background_image"),
+            "p": ("images of the page", "background_page"),
+            "n": ("next image of the page", "next_page_image"),
+            "plus": ("stronger image", "background_stronger"),
+            "minus": ("fainter image", "background_fainter"),
+        }),
+    }),
+    "question_mark": ("help", {
+        "k": ("keys and commands", "keys"),
+        "p": ("command palette", "command_palette"),
+        "s": ("search syntax", "search_help"),
+        "w": ("welcome", "welcome"),
+        "comma": ("settings", "settings"),
+        "t": ("Textual's key panel", "show_help_panel"),
+    }),
+}
+
+# Keys of earlier versions: they work as before but are not drawn. Where a
+# path now means something else (space a f, space n l), the new meaning wins;
+# space o is now a group, its old command is space o o.
+ALIASES: Menu = {
+    "f": ("find", {
+        "k": ("keys and commands", "keys"),
+        "c": ("commands by name", "command_palette"),
+    }),
+    "n": ("notes", {
+        "c": ("capture a quick note", "capture"),
+        "i": ("quick note to the inbox", "quick_inbox"),
+    }),
+    "g": ("go to", {
+        "b": ("browse Gutenberg", "browse"),
+        "n": ("notebook", "notebook"),
+    }),
+    "M": ("mail", {
+        "s": ("email selection or paragraph", "mail_selection"),
+        "n": ("email notes of this text", "mail_notes"),
+        "b": ("email the notebook note", "mail_notebook"),
+        "c": ("email BibTeX of this text", "mail_bibtex"),
+        "o": ("message as HTML in browser", "mail_open_html"),
+        "m": ("go to the Mail tab", "mail"),
+        "a": ("mail accounts", "mail_accounts"),
     }),
     "d": ("calendar", "calendar"),
     "D": ("today's daily note", "daily_note"),
-    "o": ("open URL, DOI or arXiv", "open_anything"),
+    "v": ("vault", {
+        "s": ("search notes and their text", "vault_search"),
+        "t": ("tags", "vault_tags"),
+        "b": ("backlinks of this note or text", "backlinks"),
+        "l": ("links in this note", "follow_link"),
+        "o": ("open this note in Obsidian", "obsidian_note"),
+        "r": ("reading log in the daily note", "reading_log"),
+        "d": ("today's daily note", "daily_note"),
+        "a": ("agenda: the week and tasks due", "agenda"),
+    }),
     "r": ("reading aids", "reading"),
     "s": ("shelf", "open_shelf"),
     "p": ("toggle preview", "toggle_preview"),
-    "b": ("background", {
-        "o": ("off", "background_off"),
-        "t": ("translucent", "background_transparent"),
-        "i": ("image", "background_image"),
-        "p": ("images of the page", "background_page"),
-        "n": ("next image of the page", "next_page_image"),
-        "plus": ("stronger image", "background_stronger"),
-        "minus": ("fainter image", "background_fainter"),
-    }),
+    "b": ("background", COMMON["a"][1]["b"][1]),  # type: ignore[index]
     "w": ("session", {
         "r": ("restore last text", "restore"),
         "s": ("settings", "settings"),
+        "t": ("colour theme", "choose_theme"),
+        "f": ("typeface (kitty)", "choose_font"),
+        "plus": ("bigger text (kitty)", "font_bigger"),
+        "minus": ("smaller text (kitty)", "font_smaller"),
+        "0": ("kitty's own text size", "font_size_reset"),
+        "l": ("wiki language", "language"),
+        "u": ("update the catalogue", "refresh"),
     }),
     "q": ("quit", "quit"),
+    "y": ("playground", {**PLAYGROUND, "y": ("back to the playground", "playground")}),
 }
-NAMES = {"slash": "/", "full_stop": ".", "plus": "+", "minus": "-", "question_mark": "?"}
+READER_ALIASES: Menu = {
+    "e": ("notes in editor", "edit_notes"),
+    "E": ("text in editor", "edit_text"),
+    "m": ("notes panel", "notes"),
+    "slash": ("search in text", "search"),
+    "l": ("look up word", "lookup"),
+    "u": ("reading ruler", "toggle_ruler"),
+    "a": ("read aloud", {
+        "a": ("start, pause or go on", "read_aloud"),
+        "p": ("pause or go on", "pause_reading"),
+    }),
+    "x": ("this text", {
+        "c": ("BibTeX of this text", "cite_text"),
+        "z": ("add this text to Zotero", "zotero_text"),
+    }),
+}
+# Only in the lists of the main screen.
+_SOURCE_KEYS = {
+    "gutenberg": "g", "wikipedia": "w", "wikisource": "s", "wikibooks": "b", "archive": "a", "arxiv": "x",
+    "epmc": "e", "hn": "h", "github": "G", "hf": "H", "feeds": "f", "docs": "d", "library": "l", "mail": "m",
+}
+
+
+def _visible_tabs(holders: tuple = ()) -> list[str] | None:
+    """The tabs shown by a running app among ``holders``, if there is one."""
+    for holder in holders:
+        visible = getattr(holder, "visible_tabs", None)
+        if callable(visible) and not isinstance(holder, type):
+            return visible()
+    return None
+
+
+def source_menu(holders: tuple = ()) -> Menu:
+    """A key per source tab that is shown, mnemonic where possible."""
+    from lectern import sources
+
+    shown = _visible_tabs(holders)
+    menu: Menu = {}
+    for source, name in sources.SEARCHABLE.items():
+        if shown is not None and source not in shown:
+            continue
+        key = _SOURCE_KEYS.get(source, "")
+        if not key or key in menu:
+            key = next((c for c in name.lower() + name.upper() + "0123456789" if c.isalnum() and c not in menu), "")
+        if key:
+            menu[key] = (name, f"source({source!r})")
+    return menu
+
+
+def main_go(holders: tuple = ()) -> Menu:
+    """What the lists add to space g."""
+    return {"t": ("source tab", source_menu(holders))}
+
+
+MAIN_ALIASES: Menu = {
+    "R": ("a few texts at random", "random"),
+}
+# Where each menu applies, for the lists of keys and commands.
+CONTEXTS = [("Everywhere", COMMON), ("Lists", {"g": ("go to", main_go())}), ("Reader", READER)]
+ALIAS_CONTEXTS = [("Everywhere", ALIASES), ("Lists", {**MAIN_ALIASES, "t": ("source tab", source_menu())}), ("Reader", READER_ALIASES)]
+
+
+# Entries that appear only when what they open exists (see prune).
+OPTIONAL = {
+    "source('library')", "source('mail')", "agenda", "playground", "playground_open", "playground_new", "playground_run", "try_this",
+    # added by other parts of the app; drawn once their action exists
+    "chat", "chat_pick", "quote_to_chat", "web_search", "browser_bookmarks", "browser_tabs", "open_in_browser",
+}
+
+
+def resolves(target: str, holders: tuple = ()) -> bool:
+    """Whether an action can run: a source tab that is shown, or an action_ method."""
+    from lectern import sources
+
+    if target.startswith("source("):
+        shown = _visible_tabs(holders)
+        return target[8:-2] in (sources.SEARCHABLE if shown is None else shown)
+    name = target.split("(")[0]
+    return any(hasattr(holder, f"action_{name}") for holder in holders)
+
+
+def prune(menu: Menu, holders: tuple) -> Menu:
+    """The menu without optional entries that cannot run, nor groups left empty."""
+    out: Menu = {}
+    for key, (label, target) in menu.items():
+        if isinstance(target, dict):
+            inner = prune(target, holders)
+            if inner:
+                out[key] = (label, inner)
+        elif target not in OPTIONAL or resolves(target, holders):
+            out[key] = (label, target)
+    return out
+
+
+def merge(*menus: Menu) -> Menu:
+    """Menus laid over each other: groups of the same key are merged, later commands win."""
+    out: Menu = {}
+    for menu in menus:
+        for key, (label, target) in menu.items():
+            mine = out.get(key)
+            if mine and isinstance(mine[1], dict) and isinstance(target, dict):
+                out[key] = (mine[0], merge(mine[1], target))
+            else:
+                out[key] = (label, target)
+    return out
+
+
+def menu_for(reading: bool, main: bool = False, holders: tuple = ()) -> Menu:
+    """The menu a screen draws: the reader's or the lists' entries, then the common ones.
+
+    ``holders`` (the app, the screen) decide which optional entries are shown.
+    """
+    parts = [READER] if reading else []
+    parts.append(COMMON)
+    if main:
+        parts.append({"g": ("go to", main_go(holders))})
+    return prune(merge(*parts), holders)
+
+
+def aliases_for(reading: bool, main: bool = False, holders: tuple = ()) -> Menu:
+    """The keys of earlier versions that still work on a screen, not drawn."""
+    parts = [ALIASES]
+    if reading:
+        parts.append(READER_ALIASES)
+    if main:
+        parts.append({**MAIN_ALIASES, "t": ("source tab", source_menu(holders))})
+    return prune(merge(*parts), holders)
+
+
+NAMES = {
+    "slash": "/", "full_stop": ".", "plus": "+", "minus": "-", "question_mark": "?", "comma": ",",
+    "left_square_bracket": "[", "right_square_bracket": "]", "space": "space", "backspace": "⌫", "escape": "esc",
+    "number_sign": "#",
+}
 
 
 class LeaderMenu(Static):
@@ -78,40 +328,100 @@ class LeaderMenu(Static):
     LeaderMenu {
         layer: leader; dock: bottom; width: 100%; height: auto;
         border: round $primary; background: $surface; padding: 0 1;
+        border-title-color: $accent; border-title-style: bold;
+        border-subtitle-color: $text-muted;
     }
     """
+    CELL = 34  # widest cell, key and label
+    HINT = "esc close · ⌫ back · ? keys of this menu · click works too"
 
-    def __init__(self, menu: Menu, width: int) -> None:
+    def __init__(self, menu: Menu, width: int, hidden: Menu | None = None) -> None:
         super().__init__("", markup=False)
         self.menu = menu
+        self.hidden: Menu = hidden or {}  # aliases: they work here but are not drawn
         self.path = "space"
-        self.columns = max(1, width // 34)
+        self._trail: list[tuple[Menu, Menu, str]] = []  # the menus above, for backspace
+        self._keys: list[str] = []  # the keys pressed so far
+        self._width = width
+        self._rows: list[list[str]] = []  # the keys shown on each line, for clicks
+        self._cell = self.CELL
+        self._draw()
+
+    def _draw(self) -> None:
+        self.border_title = self.path
+        self.border_subtitle = self.HINT
         self.update(self._render_menu())
 
     def _render_menu(self) -> Text:
+        """Groups first, then commands, in columns as wide as the longest entry."""
+        groups = [(k, v) for k, v in self.menu.items() if isinstance(v[1], dict)]
+        commands = [(k, v) for k, v in self.menu.items() if not isinstance(v[1], dict)]
+        longest = max((len(NAMES.get(k, k)) + len(label) for k, (label, _) in self.menu.items()), default=10)
+        self._cell = min(self.CELL, longest + 6)
+        columns = max(1, (self._width - 4) // self._cell)
         out = Text()
-        out.append(self.path + "\n", style="dim")
-        entries = list(self.menu.items())
-        for index, (key, (label, target)) in enumerate(entries):
-            group = isinstance(target, dict)
-            cell = Text.assemble(
-                (f"{NAMES.get(key, key):>2} ", "bold"), ("+" if group else " "), (label, "cyan" if group else "")
-            )
-            cell.truncate(32, pad=True)
-            out.append_text(cell)
-            if index % self.columns == self.columns - 1 and index < len(entries) - 1:
+        self._rows = []
+        for section in (groups, commands):
+            if not section:
+                continue
+            if self._rows:
                 out.append("\n")
+            for start in range(0, len(section), columns):
+                if self._rows:
+                    out.append("\n")
+                row = section[start : start + columns]
+                self._rows.append([key for key, _ in row])
+                for key, (label, target) in row:
+                    group = isinstance(target, dict)
+                    cell = Text.assemble(
+                        (f"{NAMES.get(key, key):>3} ", "bold"),
+                        ("+" if group else " ", "dim"),
+                        (label, "bold cyan" if group else ""),
+                    )
+                    cell.truncate(self._cell, pad=True)
+                    out.append_text(cell)
+            if section is groups and commands:
+                self._rows.append([])  # the blank line between them
         return out
+
+    def key_at(self, x: int, y: int) -> str | None:
+        """The key of the entry at a place in the content, if any."""
+        if not 0 <= y < len(self._rows) or x < 0:
+            return None
+        row = self._rows[y]
+        column = x // self._cell
+        return row[column] if column < len(row) else None
+
+    def on_click(self, event) -> None:
+        event.stop()
+        offset = event.get_content_offset(self)
+        key = self.key_at(offset.x, offset.y) if offset else None
+        if key is not None:
+            self.app._leader_key(key)  # type: ignore[attr-defined]
 
     def press(self, key: str) -> tuple[bool, str | None]:
         """Handle a key. Returns whether the menu is done, and the action."""
-        found = self.menu.get(key)
+        hidden = getattr(self, "hidden", {})
+        if key == "backspace":
+            if not self._trail:
+                return True, None
+            self.menu, self.hidden, self.path = self._trail.pop()
+            self._keys.pop()
+            self._draw()
+            return False, None
+        if key == "question_mark" and key not in self.menu:  # the keys of this branch
+            return True, f"keys({' '.join(['space', *self._keys]) + ' '!r})"
+        found = self.menu.get(key) or hidden.get(key)  # what is drawn wins over an alias
         if found is None:
             return True, None
         label, target = found
         if isinstance(target, str):
             return True, target
+        alias = hidden.get(key)
+        self._trail.append((self.menu, hidden, self.path))
+        self._keys.append(NAMES.get(key, key))
+        self.hidden = alias[1] if alias and isinstance(alias[1], dict) and alias[1] is not target else {}
         self.menu = target
         self.path += f" › {label}"
-        self.update(self._render_menu())
+        self._draw()
         return False, None

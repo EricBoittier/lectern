@@ -21,9 +21,9 @@ Span = tuple[int, int, Style]
 
 # field: (label, choices, what it does)
 CHOICES: dict[str, tuple[str, tuple, str]] = {
-    "enabled": ("Reading aids", (False, True), "everything below; R switches it from the text"),
+    "enabled": ("Reading aids", (False, True), "the aids down to column width; R in the text"),
     "starts": ("Word starts", ("off", "light", "medium", "strong"), "the eye catches the beginning of each word"),
-    "style": ("Emphasis by", ("weight", "colour", "both"), "colour, if your font has no bold"),
+    "style": ("Emphasis by", ("weight", "colour", "both", "background"), "colour or a tint, if your font has no bold"),
     "syllables": ("Syllables", (False, True), "alternating colours"),
     "function_words": ("Small words", ("normal", "faint"), "the, of, and … step back"),
     "sentences": ("Sentences", (False, True), "every other sentence in another colour"),
@@ -31,7 +31,19 @@ CHOICES: dict[str, tuple[str, tuple, str]] = {
     "spacing": ("Line spacing", ("single", "double"), "a blank line between lines of prose"),
     "width": ("Column width", (45, 55, 65, 75, 92), "characters"),
     "pace": ("Pacer speed", (100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 500), "words a minute; P starts it in the text"),
+    "layout": ("Layout", ("one column", "two pages", "three columns"), "an open book or a newspaper, if wide enough"),
+    "paging": ("Turning", ("scroll", "pages"), "scroll, or turn whole pages"),
+    "margins": ("Margins", ("none", "narrow", "wide"), "room beside the text"),
+    "align": ("Column", ("centred", "left"), "where the text stands in the window"),
+    "justify": ("Justify", (False, True), "straight right edges for prose"),
+    "hyphens": ("Hyphenation", (False, True), "long words break at a syllable"),
+    "ruler": ("Reading ruler", (False, True), "a band on the line; L in the text, j k move it"),
+    "progress": ("Progress", ("off", "status", "bar"), "minutes left in the chapter and the text"),
 }
+# Settings that work whether the aids are on or off.
+LAYOUT = ("pace", "layout", "paging", "margins", "align", "justify", "hyphens", "ruler", "progress")
+COLUMNS = {"one column": 1, "two pages": 2, "three columns": 3}
+MARGINS = {"none": 0, "narrow": 1, "wide": 4}
 _PORTION = {"light": 0.35, "medium": 0.5, "strong": 0.65}
 _LANGUAGES = {
     "eng": "en", "english": "en", "fre": "fr", "fra": "fr", "french": "fr", "ger": "de", "deu": "de", "german": "de", "spa": "es",
@@ -56,6 +68,14 @@ class Settings:
     spacing: str = "single"
     width: int = 92
     pace: int = 200
+    layout: str = "one column"
+    paging: str = "scroll"
+    margins: str = "narrow"
+    align: str = "centred"
+    justify: bool = False
+    hyphens: bool = False
+    ruler: bool = False
+    progress: str = "status"  # how far, and the time left, in the header
 
     @classmethod
     def load(cls, stored: str) -> Settings:
@@ -128,13 +148,38 @@ def start_length(word: str, strength: str) -> int:
     return max(1, min(len(word) - 1, round(len(word) * _PORTION[strength])))
 
 
-def readable(colour: str, background: str, foreground: str) -> str:
-    """The colour, moved towards the text's until it can be read (4.5:1)."""
+def readable(colour: str, background: str | tuple[str, ...], foreground: str) -> str:
+    """The colour, moved towards the text's until it can be read (4.5:1) on every background."""
+    grounds = (background,) if isinstance(background, str) else background
     for step in range(11):
         candidate = blend(foreground, colour, step / 10)
-        if backdrop.contrast(backdrop.rgb(candidate), backdrop.rgb(background)) >= backdrop.MIN_CONTRAST:
+        if all(_contrast(candidate, ground) >= backdrop.MIN_CONTRAST for ground in grounds):
             return candidate
     return foreground
+
+
+def _contrast(a: str, b: str) -> float:
+    return backdrop.contrast(backdrop.rgb(a), backdrop.rgb(b))
+
+
+def tint(colour: str, background: str, foreground: str, strength: float) -> str:
+    """A band of colour behind text: as strong as wanted while the text stays easy to read."""
+    least = max(backdrop.MIN_CONTRAST, 0.7 * _contrast(foreground, background))
+    amount = strength
+    while amount > 0.02:
+        candidate = blend(colour, background, amount)
+        if _contrast(foreground, candidate) >= least:
+            return candidate
+        amount -= 0.02
+    return background
+
+
+def hyphenation(language: str):
+    """Where words of a language may break, or None without a dictionary."""
+    code = language_code(language)
+    if _hyphenator(code) is None:
+        return None
+    return lambda word: _breaks(word, code)
 
 
 class Aids:
@@ -144,9 +189,19 @@ class Aids:
         self.settings = settings
         self.language = language_code(language)
         background, foreground = variables["background"], variables["foreground"]
+        # bands behind text; colours of text must be readable on them too
+        self.ruler = Style(bgcolor=tint(foreground, background, foreground, 0.14))
+        self.start_band = Style(bgcolor=tint(variables["accent"], background, foreground, 0.3))
+        self.syllable_band = Style(bgcolor=tint(variables["secondary"], background, foreground, 0.22))
+        grounds = [background]
+        if settings.style == "background":
+            grounds += [self.start_band.bgcolor.name, self.syllable_band.bgcolor.name]  # type: ignore[union-attr]
+        if settings.ruler:
+            grounds.append(self.ruler.bgcolor.name)  # type: ignore[union-attr]
+        self.grounds = tuple(grounds)
 
         def tone(colour: str) -> Style:
-            return Style(color=readable(colour, background, foreground))
+            return Style(color=readable(colour, self.grounds, foreground))
 
         self.accent = tone(variables["accent"])
         self.faint = tone(blend(foreground, background, 0.55))
@@ -160,6 +215,8 @@ class Aids:
         style = self.settings.style
         if style == "weight":
             return Style(bold=True)
+        if style == "background":
+            return self.start_band
         return self.accent if style == "colour" else self.accent + Style(bold=True)
 
     def spans(self, para: str) -> list[Span]:
@@ -181,6 +238,7 @@ class Aids:
                 if number % 2:
                     out.append((start, end, self.sentence))
         small = _function_words(self.language) if settings.function_words == "faint" else frozenset()
+        syllable = self.syllable_band if settings.style == "background" else self.syllable
         for match in _WORD.finditer(para):
             start, end = match.span()
             word = match.group(0)
@@ -191,7 +249,7 @@ class Aids:
                 places = (0, *_breaks(word, self.language), len(word))
                 for number, (a, b) in enumerate(zip(places, places[1:])):
                     if number % 2:
-                        out.append((start + a, start + b, self.syllable))
+                        out.append((start + a, start + b, syllable))
             if settings.starts != "off":
                 out.append((start, start + start_length(word, settings.starts), self.emphasis))
         return out
@@ -225,3 +283,70 @@ def reading_time(word: str, pace: int) -> float:
     elif re.search(r",\W*$", word):
         factor += 0.3
     return 60 / pace * factor * 0.9
+
+
+class SpeedMeter:
+    """Words a minute, from how far the text moves on while it is being read.
+
+    Moves are measured over at least ``window`` seconds, so that reading a page
+    and then turning it counts as reading. Jumps, going back and long pauses
+    start a new measurement; the speed is smoothed over many of them.
+    """
+
+    LEARNED = 3  # measurements before the speed is trusted
+
+    def __init__(self, wpm: float | None = None, window: float = 20.0) -> None:
+        self.wpm = wpm
+        self.window = window
+        self.samples = self.LEARNED if wpm else 0
+        self._mark: tuple[float, int] | None = None
+
+    def observe(self, now: float, words: int) -> bool:
+        """Note where the reader is; True when the speed changed."""
+        if self._mark is None:
+            self._mark = (now, words)
+            return False
+        then, before = self._mark
+        elapsed, moved = now - then, words - before
+        if moved < 0 or moved > 3000 or not 0 <= elapsed <= 600:
+            self._mark = (now, words)
+            return False
+        if elapsed < self.window:
+            return False
+        self._mark = (now, words)
+        rate = moved / elapsed * 60
+        if not 40 <= rate <= 1500:
+            return False
+        self.wpm = rate if self.wpm is None else 0.8 * self.wpm + 0.2 * rate
+        self.samples += 1
+        return True
+
+    @property
+    def learned(self) -> bool:
+        return self.wpm is not None and self.samples >= self.LEARNED
+
+
+def duration(minutes: float) -> str:
+    """``7 min``, ``2 h 5 min``."""
+    whole = max(1, round(minutes))
+    if whole < 60:
+        return f"{whole} min"
+    hours, rest = divmod(whole, 60)
+    return f"{hours} h {rest} min" if rest else f"{hours} h"
+
+
+def time_left(chapter_words: int, text_words: int, wpm: float) -> str:
+    """``12 min left in chapter · 3 h in book``, as e-readers put it."""
+    wpm = max(wpm, 1)
+    if text_words <= 0:
+        return "at the end"
+    if chapter_words <= 0 or chapter_words >= text_words:
+        return f"{duration(text_words / wpm)} left in book"
+    return f"{duration(chapter_words / wpm)} left in chapter · {duration(text_words / wpm)} in book"
+
+
+def bar(fraction: float, width: int) -> tuple[str, str]:
+    """The done and the remaining part of a thin progress bar."""
+    width = max(width, 0)
+    done = round(min(max(fraction, 0.0), 1.0) * width)
+    return "━" * done, "─" * (width - done)

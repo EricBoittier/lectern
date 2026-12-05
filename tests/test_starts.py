@@ -195,7 +195,8 @@ def test_archive_most_downloaded(serve):
     assert start.reasons[start.books[0].id] == "most downloaded"
 
 
-def test_arxiv_newest_in_categories(serve):
+def test_arxiv_newest_in_categories(serve, monkeypatch):
+    monkeypatch.setattr(starts, "ARXIV_CATEGORIES", ("cs.LG", "cs.AI"))  # Settings › arXiv
     queries = []
 
     def handler(request):
@@ -224,3 +225,12 @@ def test_epmc_newest_open_access(serve):
 def test_popular_is_capped(monkeypatch):
     monkeypatch.setattr(sources, "search", lambda *args: [book(f"p{i}") for i in range(100)])
     assert len(starts.first_page("hf", []).books) == starts.MAX_POPULAR
+
+
+def test_arxiv_categories_are_a_setting(monkeypatch):
+    assert starts.parse_categories("") == ("cs.LG", "cs.AI")
+    assert starts.parse_categories("cs.LG, hep-th  cs.LG") == ("cs.LG", "hep-th")
+    assert starts.bad_categories(("cs.LG", "cs LG", "q-bio.NC")) == ["cs LG"]
+    monkeypatch.setattr(starts, "ARXIV_CATEGORIES", starts.ARXIV_CATEGORIES)
+    starts.set_arxiv_categories("math.AG")
+    assert starts.ARXIV_CATEGORIES == ("math.AG",)

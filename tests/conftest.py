@@ -48,3 +48,44 @@ def no_network(monkeypatch):
         raise httpx.ConnectError("no network in tests", request=request)
 
     monkeypatch.setattr(net, "client", lambda: httpx.Client(transport=httpx.MockTransport(refuse)))
+
+
+@pytest.fixture(autouse=True)
+def no_welcome(monkeypatch):
+    """The first-run welcome would stand in front of every test's screen."""
+    from lectern.ui import welcome
+
+    monkeypatch.setattr(welcome, "ENABLED", False)
+
+
+@pytest.fixture(autouse=True)
+def gutenberg_tab_first(monkeypatch):
+    """Most tests search the small catalogue above as soon as the app starts.
+
+    The real first tab is the Library (see test_ui's tests of the tab order),
+    which would index the developer's own folders.
+    """
+    from lectern.ui import tabs
+
+    monkeypatch.setattr(tabs, "DEFAULT_ORDER", ("gutenberg", *(s for s in tabs.DEFAULT_ORDER if s != "gutenberg")))
+    monkeypatch.setattr(tabs, "DEFAULT_HIDDEN", tuple(s for s in tabs.DEFAULT_HIDDEN if s != "gutenberg"))
+
+
+@pytest.fixture(autouse=True)
+def no_home_library(monkeypatch):
+    """The Library tab must not index the developer's own folders."""
+    from lectern import holdings
+
+    monkeypatch.setattr(holdings, "current_settings", lambda: holdings.Settings())
+
+
+@pytest.fixture(autouse=True)
+def no_real_browsers(tmp_path, monkeypatch):
+    """Browsers' data is looked for in an empty home; none of them runs; no keychain."""
+    from lectern import browsers, websearch
+
+    monkeypatch.setattr(browsers, "HOME", tmp_path / "browser-home")
+    monkeypatch.setattr(browsers, "is_running", lambda browser: False)
+    monkeypatch.setattr(browsers, "_cache", {})
+    monkeypatch.setattr(websearch, "get_key", lambda engine: None)
+    monkeypatch.setattr(websearch, "MIN_INTERVAL", 0.0)

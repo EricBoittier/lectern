@@ -62,7 +62,10 @@ async def test_search_shows_what_it_waits_for_and_is_cached(app, monkeypatch):
 
     monkeypatch.setattr(sources, "search", search)
     async with app.run_test(size=(100, 30)) as pilot:
-        await pilot.press("ctrl+t", "t", "enter")
+        app.action_source("wikipedia")
+        await pilot.pause()
+        app.screen.query_one("#query").focus()
+        await pilot.press(*"kind:wiki t", "enter")  # Wikipedia alone: the Wiki tab also reads Gutenberg
         await pilot.pause(0.4)
         results = app.screen.query_one(BookList)
         assert results.option_count == 1 and not results.books and results.has_focus
@@ -73,7 +76,7 @@ async def test_search_shows_what_it_waits_for_and_is_cached(app, monkeypatch):
         assert app.screen.query_one(ActivityBar)._shown == ""
         app.screen.refresh_results()
         await pilot.pause(0.2)
-        assert calls == ["t"] and len(results.books) == 1
+        assert calls == ["kind:wiki t"] and len(results.books) == 1
 
 
 async def test_reader_shows_progress_and_esc_cancels(app, monkeypatch):
