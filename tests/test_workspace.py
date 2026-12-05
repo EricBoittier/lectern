@@ -18,7 +18,7 @@ BOOK = "*** START OF THE PROJECT GUTENBERG EBOOK X ***\n\nLetter 1\n\n" + "\n\n"
 def app(catalog, tmp_path, monkeypatch):
     from lectern import sources, starts
 
-    def first_page(source, topics, language="en", tick=None, subscriptions=None, warn=None):
+    def first_page(source, topics, language="en", tick=None, subscriptions=None, warn=None, deadline=None):
         return starts.Start()
 
     monkeypatch.setattr(starts, "first_page", first_page)

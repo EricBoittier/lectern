@@ -374,6 +374,14 @@ Syllables, hyphenation and function words follow the language of the text. Colou
 kept at a contrast of at least 4.5:1 on the plain background and on every band and tint.
 Program text is left alone.
 
+## Images
+
+🖼 A link to an image opens it on the screen, fitted to the window: drawn by kitty's
+graphics, elsewhere in coloured half blocks. Images come from `ctrl+o` with an image
+address, from a click or `f` (in selection) on a link in a text, and from the links of
+a text (`space o`, links). A link that does not look like an image but serves one is
+shown too. `o` opens it in the browser, `y` copies its address, `esc` goes back.
+
 ## Tables, captions and references
 
 Tables are drawn to fit the column: aligned columns, a thin rule under the header,

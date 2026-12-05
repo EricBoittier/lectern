@@ -94,6 +94,13 @@ class BookView(ScrollView):
             self.quote = quote
             self.colour = colour
 
+    class OpenLink(Message):
+        """The user wants the web address under the cursor opened (an image is shown)."""
+
+        def __init__(self, url: str) -> None:
+            super().__init__()
+            self.url = url
+
     class ReferenceAction(Message):
         """The user wants to open, cite or send to Zotero the reference of an entry paragraph."""
 
@@ -1062,6 +1069,10 @@ class BookView(ScrollView):
             self.post_message(self.ReferenceAction(para, "menu"))
             return True
         if not bibliography.marker_at(self.paras[para], offset):
+            url = link_at(self.paras[para], offset)
+            if url:
+                self.post_message(self.OpenLink(url))
+                return True
             return False
         before, self.cursor = self.cursor, position
         if not self.follow_citation():
@@ -1080,6 +1091,10 @@ class BookView(ScrollView):
         label = bibliography.marker_at(self.paras[para], offset)
         target = bibliography.find_entry(self.paras, self.kinds, label, para) if label else None
         if target is None:
+            url = link_at(self.paras[para], offset)
+            if url:
+                self.post_message(self.OpenLink(url))
+                return True
             self.app.bell()
             return False
         self._jumps.append(self.cursor)
@@ -1376,3 +1391,14 @@ class BookView(ScrollView):
                     style += layer
             segments.append(Segment(line[a:b], style))
         return segments
+
+
+_LINK = re.compile(r"https?://[^\s<>\"')\]]+")
+
+
+def link_at(para: str, offset: int) -> str | None:
+    """The web address that ``offset`` of a paragraph falls in, without trailing punctuation."""
+    for match in _LINK.finditer(para):
+        if match.start() <= offset < match.end():
+            return match.group(0).rstrip(".,;:!?")
+    return None

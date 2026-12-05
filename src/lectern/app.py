@@ -2765,6 +2765,12 @@ class ReaderScreen(Screen):
         assert isinstance(app, LecternApp)
         app.send_to_zotero([self.book])
 
+    def on_book_view_open_link(self, message: BookView.OpenLink) -> None:
+        """A link in the text: an image is shown, anything else is read here."""
+        app = self.app
+        assert isinstance(app, LecternApp)
+        app.open_location(message.url)
+
     def on_book_view_reference_action(self, message: BookView.ReferenceAction) -> None:
         """An entry of the references: open it, show its BibTeX, or send it to Zotero."""
         from lectern import bibliography
@@ -3054,17 +3060,26 @@ class LecternApp(WorkspaceActions, BrowserActions, PlaygroundActions, MailAction
             if worker.is_cancelled:
                 raise net.Cancelled
 
+        from lectern import imageview
+
+        if imageview.looks_like_image(value):
+            self.call_from_thread(self.push_screen, imageview.ImageScreen(value.strip()))
+            return
         try:
             with self.activities.run(f"Opening {value}"):
                 book = sources.open_location(value, paths.book_path, progress)
         except net.Cancelled:
             return
-        except net.BookNotAvailable:
-            message = f"No readable text at {value}"
-        except documents.IsFeed:
-            message = "That is a feed: press f in the list, then a, to subscribe"
         except Exception as exc:
-            message = f"Could not open {value}: {net.describe(exc)}"
+            if value.startswith(("http://", "https://")) and imageview.is_image_response(value):  # an image without an image's name
+                self.call_from_thread(self.push_screen, imageview.ImageScreen(value.strip()))
+                return
+            if isinstance(exc, net.BookNotAvailable):
+                message = f"No readable text at {value}"
+            elif isinstance(exc, documents.IsFeed):
+                message = "That is a feed: press f in the list, then a, to subscribe"
+            else:
+                message = f"Could not open {value}: {net.describe(exc)}"
         else:
             self.call_from_thread(self._opened, book)
             return

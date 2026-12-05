@@ -141,6 +141,14 @@ class BrowserActions:
             return
         self._send_url(websearch.search_page(typed))
 
+    def _open_link(self, url: str) -> None:
+        from lectern import imageview
+
+        if imageview.looks_like_image(url):
+            self.push_screen(imageview.ImageScreen(url))  # type: ignore[attr-defined]
+        else:
+            self._send_url(url)
+
     def action_browser_links(self, initial: str = "") -> None:
         """The links of the text being read; enter opens one in the browser."""
         from lectern import paths
@@ -162,8 +170,8 @@ class BrowserActions:
             return
         items = [Item(Text(url), url, url) for url in urls]
         self._pick(  # type: ignore[attr-defined]
-            self.action_browser_links, f"Links in “{book.short_title}”", fuzzy(items), lambda url: url, self._send_url, initial,
-            "enter opens it in the default browser",
+            self.action_browser_links, f"Links in “{book.short_title}”", fuzzy(items), lambda url: url, self._open_link, initial,
+            "enter: an image is shown here, any other link opens in the default browser",
         )
 
     # -- tabs, bookmarks, history -----------------------------------------
