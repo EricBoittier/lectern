@@ -1,122 +1,149 @@
-"""Make docs/demo.gif: drive the app without a terminal and film it.
+"""Make docs/demo.gif and docs/screenshots/*.png: drive the app without a terminal and film it.
 
-Usage: uv run python docs/make-demo-gif.py <data-dir>
+Usage: uv run python docs/make-demo-gif.py <data-dir> <path to pg_catalog.csv>
 
-The data directory needs a catalogue. Gutenberg book 1342 and the Wikipedia
-article "Dirac equation" are downloaded into it if they are missing. Use a
-directory of its own: its shelf, history and notes are reset.
+The data directory is made from scratch (use one of its own: it is reset), with a
+throwaway Obsidian vault inside it, so nothing of yours shows. Gutenberg book 1342
+and the Wikipedia article "Dirac equation" are downloaded into it. Needs network,
+node (for the playground) and nvim (the notebook's editor, run without your config).
 """
 
 import asyncio
 import io
+import json
 import os
+import shutil
 import sys
-import tempfile
+from dataclasses import replace
 from pathlib import Path
 
-DATA = Path(sys.argv[1])
-os.environ.update(LECTERN_DATA=str(DATA), LECTERN_GRAPHICS="cells", KITTY_CONFIG_DIRECTORY="/nonexistent")
+DATA = Path(sys.argv[1]).resolve()
+CSV = Path(sys.argv[2])
+shutil.rmtree(DATA, ignore_errors=True)
+DATA.mkdir(parents=True)
+VAULT = DATA / "vault"
+(VAULT / ".obsidian").mkdir(parents=True)
+os.environ.update(
+    LECTERN_DATA=str(DATA), LECTERN_GRAPHICS="cells", KITTY_CONFIG_DIRECTORY="/nonexistent",
+    EDITOR="nvim -u NONE -i NONE -n", VISUAL="",
+)
+os.environ.pop("NVIM", None)
 
 import resvg_py  # noqa: E402
 from PIL import Image  # noqa: E402
 
-from lectern import gutenberg, paths, sources, text  # noqa: E402
-from lectern.app import LecternApp  # noqa: E402
+from lectern import aids, browsers, holdings, notebook, paths, sources, websearch  # noqa: E402
 
-OUT = Path(__file__).with_name("demo.gif")
-WIDTH = 1000
+# Nothing of the person filming may show: no browser data, no files, Calibre or Zotero.
+browsers.HOME = DATA / "browser-home"
+browsers.is_running = lambda browser: False
+websearch.get_key = lambda engine: None
+from lectern.app import LecternApp, ReaderScreen  # noqa: E402
+
+DOCS = Path(__file__).parent
+OUT = DOCS / "demo.gif"
+SHOTS = DOCS / "screenshots"
+SHOTS.mkdir(exist_ok=True)
+WIDTH = 1240
 FONT = os.environ.get("DEMO_FONT", "Menlo")
 
 app = LecternApp(db_path=DATA / "catalog.db")
-for table in ("annotations", "note_files", "history", "shelf"):
-    app.conn.execute(f"DELETE FROM {table}")
-app.conn.execute("DELETE FROM meta WHERE key LIKE 'background%' OR key IN ('preview', 'obsidian_vault')")
-app.conn.execute("UPDATE meta SET value = datetime('now') || '+00:00' WHERE key = 'catalog_updated_at'")
-app.conn.commit()
+shutil.copy(CSV, DATA / "pg_catalog.csv")
+app.catalog.import_csv(DATA / "pg_catalog.csv")
+app.catalog.set_meta("welcomed", "1")
+for key, value in (("library_folders", json.dumps([str(DATA / "files")])), ("library_calibre", "off"), ("library_zotero", "off")):
+    app.catalog.set_meta(key, value)
+(DATA / "files").mkdir()
+app.notes.configure(VAULT, "Reading")
 novel = app.catalog.get(1342)
-article = sources.make_book("wikipedia", "en:Dirac equation", "Dirac equation", language="en", subjects="Relativistic quantum mechanical wave equation")
+article = sources.make_book("wikipedia", "en:Dirac equation", "Dirac equation", language="en", subjects="Relativistic wave equation")
 for book in (novel, article):
     if not paths.book_path(book.id).exists():
         sources.fetch(book, paths.book_path(book.id))
 
-backdrop_file = Path(tempfile.mkdtemp()) / "dusk.png"
-dusk = Image.new("RGB", (400, 260))
-dusk.putdata([
-    (int(40 + 190 * y / 260), int(30 + 90 * (y / 260) ** 2 + 25 * x / 400), int(110 + 60 * x / 400 - 70 * y / 260))
-    for y in range(260) for x in range(400)
-])
-dusk.save(backdrop_file)
-
 frames: list[tuple[Image.Image, int]] = []
 
 
-def snap(seconds: float) -> None:
-    svg = app.export_screenshot(title="lectern").replace("Fira Code", FONT).replace("<text ", '<text xml:space="preserve" ')
+def snap(seconds: float, name: str = "") -> None:
+    svg = app.export_screenshot(title="booky").replace("Fira Code", FONT).replace("<text ", '<text xml:space="preserve" ')
     png = bytes(resvg_py.svg_to_bytes(svg_string=svg, width=WIDTH, monospace_family=FONT, font_family=FONT))
-    frames.append((Image.open(io.BytesIO(png)).convert("RGB"), int(seconds * 1000)))
+    image = Image.open(io.BytesIO(png)).convert("RGB")
+    frames.append((image, int(seconds * 1000)))
+    if name:
+        image.save(SHOTS / f"{name}.png")
 
 
 async def film() -> None:
-    async with app.run_test(size=(124, 32)) as pilot:
-        app.theme = "tokyo-night"
+    async with app.run_test(size=(132, 36)) as pilot:
+        await pilot.pause(1)
+        await pilot.press("5")  # 📖 Reference: Wikipedia with Gutenberg inside
+        await pilot.pause(6)
+        snap(2.5, "01-reference-start")
+        await pilot.press("slash", *"pride prejudice", "enter")
+        await pilot.pause(5)
+        snap(2.5, "02-search")
 
-        async def keys(*names: str, hold: float = 0.6, wait: float = 0.3) -> None:
-            await pilot.press(*names)
-            await pilot.pause(wait)
-            snap(hold)
+        app.open_book(novel)
+        await pilot.pause(2)
+        snap(2, "03-reader")
+        app.set_reading(replace(app.reading, layout="two pages", justify=True, hyphens=True, ruler=True, progress="status"))
+        await pilot.pause(1)
+        await pilot.press("ctrl+f", "ctrl+f")
+        await pilot.pause(0.5)
+        snap(3, "04-two-pages-ruler")
+        await pilot.press("v", "V", "enter")
+        await pilot.pause(0.5)
+        snap(2, "05-highlight")
 
-        async def typed(content: str) -> None:
-            for index, char in enumerate(content):
-                await pilot.press({" ": "space", ":": "colon", ".": "full_stop"}.get(char, char))
-                await pilot.pause(0.06)
-                if index % 3 == 2:
-                    snap(0.15)
-            await pilot.pause(0.4)
-            snap(0.8)
+        hole = notebook.create_hole(notebook.directory(app.notes), "Theories of learning", VAULT)
+        note = notebook.create(notebook.directory(app.notes), "Courtship as inference", hole, VAULT)
+        app.notebook_path = note
+        reader = app.screen
+        assert isinstance(reader, ReaderScreen)
+        reader.action_quote_paragraph()
+        await pilot.pause(1)
+        app.open_notebook(note)
+        await pilot.pause(2.5)
+        snap(3, "06-notebook-quote")
+        await pilot.press("alt+h")
+        await pilot.pause(0.5)
 
-        await pilot.pause(0.6)
-        snap(1.0)
-        await typed("author:austen era:1800..1820")
-        await keys("down", hold=0.4)
-        rows = [book.id for book in app.screen.query_one("BookList").books]
-        app.screen.query_one("BookList").highlighted = rows.index(1342)
-        await pilot.pause(0.4)
-        snap(1.6)
-        app.open_book(novel, 139)
-        await pilot.pause(1.2)
-        snap(1.2)
-        await keys("v", hold=0.9)
-        await keys("enter", hold=1.0)
-        await keys("v", "j", "j", "j", hold=0.5)
-        await keys("3", hold=0.9)
-        await keys("v", "c", hold=0.7)
-        await typed("a neighbourly theory of property")
-        await keys("escape", hold=1.6)
-        await keys("escape", hold=0.4)
-        await keys("space", hold=1.3)
-        await keys("f", hold=1.1)
-        await keys("g", hold=0.5)
-        await typed("single man")
-        await pilot.pause(0.6)
-        snap(1.6)
-        await keys("escape", hold=0.3)
-        app.catalog.set_meta("background_image", str(backdrop_file))
-        app.set_background("image")
-        await pilot.pause(1.2)
-        snap(2.0)
-        app.set_background("off")
-        await keys("q", hold=0.3, wait=0.6)
-        paras, formulas = text.paragraphs_with_formulas(gutenberg.read_book(paths.book_path(article.id)))
-        app.open_book(article, list(formulas)[2] - 1)
-        await pilot.pause(1.0)
-        snap(2.2)
-        await keys("ctrl+d", hold=1.8)
-        await keys("o", hold=1.8)
+        app.set_reading(replace(app.reading, layout="one column", ruler=False))
+        app.open_book(article)
+        await pilot.pause(2)
+        await pilot.press("G")
+        await pilot.pause(0.5)
+        for _ in range(6):
+            await pilot.press("ctrl+u")
+        await pilot.pause(0.5)
+        snap(3, "07-wiki-references-tabs")
+
+        app.wear_theme("lectern-paper")
+        await pilot.pause(1)
+        snap(2.5, "08-paper-theme")
+        app.wear_theme("lectern-night")
+        await pilot.pause(1)
+        snap(2, "09-night-theme")
+        app.wear_theme("textual-dark")
+
+        await pilot.press("space")
+        await pilot.pause(0.5)
+        snap(2.5, "10-space-menu")
+        await pilot.press("escape")
+
+        app.action_calendar()
+        await pilot.pause(1)
+        snap(2.5, "11-calendar")
+        await pilot.press("escape")
+
+        project = app._new_project("ts-svg", "chart")
+        if project is not None:
+            app.open_playground(project, run_now=True)
+            await pilot.pause(6)
+            snap(3.5, "12-playground-typescript")
 
 
 asyncio.run(film())
-palette = [image.quantize(128, dither=Image.Dither.NONE) for image, _ in frames]
-palette[0].save(OUT, save_all=True, append_images=palette[1:], duration=[hold for _, hold in frames], loop=0, optimize=True)
-print(len(frames), "frames", OUT.stat().st_size // 1000, "kB")
-for index in (0, len(frames) // 2, len(frames) - 2):
-    frames[index][0].save(Path(tempfile.gettempdir()) / f"lectern-frame-{index}.png")
+first, *rest = [image for image, _ in frames]
+first.save(OUT, save_all=True, append_images=rest, duration=[ms for _, ms in frames], loop=0, optimize=True)
+print(f"{OUT}: {len(frames)} frames; screenshots in {SHOTS}")
