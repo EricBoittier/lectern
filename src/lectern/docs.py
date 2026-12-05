@@ -1,5 +1,5 @@
 """Programming documentation: the standard libraries and manuals of C, C++,
-Python, Rust and JavaScript.
+Python, Rust, JavaScript and TypeScript.
 
 Every text has a key ``site:path``, such as ``python:library/functions.html#zip``
 or ``rust-book:ch04-01-what-is-ownership.html``. Each site publishes an index
@@ -25,7 +25,7 @@ import httpx
 from lxml import etree
 from lxml import html as lxml_html
 
-from lectern import documents, net, paths, remote
+from lectern import code, documents, net, paths, remote
 from lectern import query as queries
 from lectern.catalog import Book
 from lectern.net import BookNotAvailable, Progress
@@ -68,6 +68,19 @@ class Manual:
     about: str = ""
 
 
+# The declarations of TypeScript's standard library, from the last release
+# branch that keeps them in src/lib (main has moved on to the Go compiler).
+TS_RELEASE = "release-5.9"
+TS_LIBS = (
+    "es5.d.ts", "es2015.core.d.ts", "es2015.collection.d.ts", "es2015.iterable.d.ts", "es2015.promise.d.ts",
+    "es2015.proxy.d.ts", "es2015.reflect.d.ts", "es2015.symbol.wellknown.d.ts", "es2016.array.include.d.ts",
+    "es2017.object.d.ts", "es2017.string.d.ts", "es2018.asynciterable.d.ts", "es2019.array.d.ts", "es2020.bigint.d.ts",
+    "es2021.promise.d.ts", "es2021.weakref.d.ts", "es2022.array.d.ts", "es2022.error.d.ts", "es2023.array.d.ts",
+    "esnext.collection.d.ts", "esnext.disposable.d.ts", "esnext.iterator.d.ts", "decorators.d.ts", "dom.generated.d.ts",
+)
+# Libraries too large to index member by member.
+TS_TOP_LEVEL_ONLY = {"dom.generated.d.ts"}
+
 SITES = {
     site.id: site
     for site in (
@@ -87,6 +100,8 @@ SITES = {
         Site("wg14", "https://www.open-std.org/jtc1/sc22/wg14/www/docs/", "pdf", ""),
         Site("mdn", "https://developer.mozilla.org/en-US/docs/", "mdn", "/en-US/search-index.json"),
         Site("ecma262", "https://tc39.es/ecma262/multipage/", "ecma", "index.html"),
+        Site("typescript", "https://www.typescriptlang.org/", "typescript", "docs/handbook/intro.html docs/handbook/utility-types.html"),
+        Site("ts-lib", f"https://raw.githubusercontent.com/microsoft/TypeScript/{TS_RELEASE}/src/lib/", "dts", " ".join(TS_LIBS)),
     )
 }
 
@@ -178,6 +193,15 @@ MANUALS = [
         "ecma262", "ecma262", "JavaScript", "ECMAScript Language Specification (ECMA-262)", "Ecma International, TC39",
         "Ecma copyright; free to copy and publish", "", "", "The standard that defines JavaScript.",
     ),
+    Manual(
+        "ts-handbook", "typescript", "TypeScript", "The TypeScript Handbook", "Microsoft and the TypeScript contributors",
+        "CC-BY-4.0 (code samples: MIT)", "docs/handbook/intro.html", "docs/",
+        "The language guide and reference from typescriptlang.org, with the utility types.",
+    ),
+    Manual(
+        "ts-lib", "ts-lib", "TypeScript", "TypeScript standard library declarations", "Microsoft and the TypeScript contributors",
+        "Apache-2.0", "es5.d.ts", "", "The lib.*.d.ts files: Array<T>, Promise<T>, Partial<T>, the DOM and more.",
+    ),
 ]
 MANUAL_BY_ID = {manual.id: manual for manual in MANUALS}
 
@@ -196,6 +220,7 @@ LANGUAGES = {
     "c++": "C++", "cpp": "C++", "cxx": "C++",
     "c": "C",
     "javascript": "JavaScript", "js": "JavaScript", "ecmascript": "JavaScript",
+    "typescript": "TypeScript", "ts": "TypeScript",
 }
 
 
@@ -234,6 +259,8 @@ def web_url(key: str) -> str:
         return f"https://tc39.es/ecma262/{path}"
     if site.id == "ecma262" and not path:
         return "https://tc39.es/ecma262/multipage/"
+    if site.id == "ts-lib":
+        return f"https://github.com/microsoft/TypeScript/blob/{TS_RELEASE}/src/lib/{path.partition('#')[0]}"
     return site.base + path
 
 
@@ -274,6 +301,11 @@ def recognise(url: str) -> str | None:
             return f"ecma262:{path[len('/ecma262/multipage/'):]}{fragment}"
         if path in ("/ecma262", "/ecma262/"):
             return f"ecma262:{fragment}"
+    if host == "typescriptlang.org" and path.startswith("/docs/"):
+        return f"typescript:{path[1:]}{fragment}"
+    if host == "github.com":
+        match = re.fullmatch(r"/microsoft/TypeScript/blob/[^/]+/src/lib/([\w.]+\.d\.ts)", path)
+        return f"ts-lib:{match.group(1)}" if match else None
     return None
 
 
@@ -399,6 +431,92 @@ def _ecma_toc(html: str) -> list[Entry]:
     return entries
 
 
+def _typescript_pages(html: str, page: str) -> list[Entry]:
+    """The pages in the sidebar of the handbook, or the headings of the utility types."""
+    tree = lxml_html.document_fromstring(html)
+    if page.endswith("utility-types.html"):
+        return [
+            [" ".join(heading.text_content().split()), "utility type", f"{page}#{heading.get('id')}"]
+            for heading in tree.iter("h2") if heading.get("id")
+        ]
+    entries: dict[str, Entry] = {}
+    for link in tree.iter("a"):
+        href = (link.get("href") or "").partition("#")[0]
+        name = " ".join(link.text_content().split())
+        if href.startswith("/docs/") and href.endswith(".html") and name:
+            entries.setdefault(href, [name, "page", href[1:]])
+    return list(entries.values())
+
+
+_DECLARATION = re.compile(
+    r"^(?:declare\s+)?(?:abstract\s+)?(interface|type|var|const|let|function|class|namespace)\s+([\w$]+)(<[^{=(]*?>)?", re.M,
+)
+_MEMBER = re.compile(r"^    (?:readonly\s+)?(\[[\w$.]+\]|[\w$]+)\??\s*([(<:])")  # not index signatures
+
+
+def _block_end(lines: list[str], start: int) -> int:
+    """The line after a declaration that starts at ``start``."""
+    depth = 0
+    for number in range(start, len(lines)):
+        line = re.sub(r"//.*", "", lines[number])
+        depth += line.count("{") + line.count("(") - line.count("}") - line.count(")")
+        if depth <= 0 and line.rstrip().endswith((";", "}")):
+            return number + 1
+    return len(lines)
+
+
+def _dts(source: str, name: str) -> list[Entry]:
+    """Top-level declarations of a ``lib.*.d.ts``, and the members of its interfaces."""
+    lines = source.split("\n")
+    entries: dict[str, Entry] = {}
+    for number, line in enumerate(lines):
+        match = _DECLARATION.match(line)
+        if not match:
+            continue
+        kind, identifier, generics = match.groups()
+        entries.setdefault(f"{name}#{identifier}", [identifier + (generics or ""), kind, f"{name}#{identifier}"])
+        if kind != "interface" or name in TS_TOP_LEVEL_ONLY:
+            continue
+        for member_line in lines[number + 1:_block_end(lines, number)]:
+            member = _MEMBER.match(member_line)
+            if member and member.group(1) != "new":
+                path = f"{name}#{identifier}.{member.group(1).strip('[]')}"
+                kind = "method" if member.group(2) in "(<" else "property"
+                entries.setdefault(path, [f"{identifier}.{member.group(1).strip('[]')}", kind, path])
+    return list(entries.values())
+
+
+def _with_comment(lines: list[str], start: int) -> int:
+    """Where a declaration starts with the JSDoc comment above it."""
+    if start and lines[start - 1].strip().endswith("*/"):
+        while start and not lines[start - 1].lstrip().startswith("/**"):
+            start -= 1
+        return max(start - 1, 0)
+    return start
+
+
+def dts_declaration(source: str, target: str) -> str:
+    """Every declaration of ``target`` (``Array`` or ``Array.map``) in a .d.ts, with its comments."""
+    lines = source.split("\n")
+    name, _, member = target.partition(".")
+    parts = []
+    for number, line in enumerate(lines):
+        match = _DECLARATION.match(line)
+        if not match or match.group(2) != name:
+            continue
+        end = _block_end(lines, number)
+        if not member:
+            parts.append("\n".join(lines[_with_comment(lines, number):end]))
+            continue
+        for inner in range(number + 1, end):
+            found = _MEMBER.match(lines[inner])
+            if found and found.group(1).strip("[]") == member:
+                parts.append(f"{match.group(0)} {{ …\n" + "\n".join(lines[_with_comment(lines, inner):_block_end(lines, inner)]) + "\n}")
+    if not parts:
+        raise BookNotAvailable(f"no declaration of {target}")
+    return "\n\n".join(parts)
+
+
 WG14 = [
     ["N1570: C11, final draft of ISO/IEC 9899:2011", "standard", "n1570.pdf"],
     ["N3220: C23, final draft of ISO/IEC 9899:2024", "standard", "n3220.pdf"],
@@ -423,10 +541,20 @@ def _download_index(http: httpx.Client, site: Site, tick: Tick) -> list[Entry]:
     if site.kind == "guidelines":
         return _guidelines(_get_text(http, site.base + site.index, tick))
     entries: list[Entry] = []
+    if site.kind == "dts":
+        for name in site.index.split():
+            try:
+                entries += _dts(_get_text(http, site.base + name, tick), name)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code != 404:  # a library renamed in a later release
+                    raise
+        return entries
     for page in site.index.split():
         html = _get_text(http, site.base + page, tick)
         if site.kind == "cppreference":
             entries += _cppreference_symbols(html, page.partition("/")[0])
+        elif site.kind == "typescript":
+            entries += _typescript_pages(html, page)
         else:
             entries += _stroustrup(html, page)
     return entries
@@ -515,6 +643,7 @@ def _heads(name: str, lower: bool = True) -> set[str]:
     """Forms of a name that count as exact: before a colon, dash or parenthesis."""
     plain = _plain(name) if lower else re.sub(r"\s+", " ", name.replace("()", "").replace("<>", "").strip())
     heads = {plain, re.split(r": | – | — |\s*\(", plain)[0].strip()}
+    heads |= {re.sub(r"<[^<>]*>$", "", head) for head in heads}  # Partial<T> is Partial
     return {head for head in heads if head}
 
 
@@ -574,6 +703,8 @@ def _entry_book(site: str, entry: Entry) -> Book:
         kind = ""
     else:
         title, authors, kind = name, manual.authors, detail
+    if site == "ts-lib":
+        kind = f"{detail} in lib.{path.partition('#')[0]}"  # the same interface is in several files
     subjects = f"{manual.language} · {manual.title}" + (f" · {kind}" if kind else "")
     return make_book(
         SOURCE, f"{site}:{path}", title, authors=authors, subjects=subjects, language="en",
@@ -693,6 +824,7 @@ _CHROME = {
     "rustdoc": ["src", "anchor", "rustdoc-breadcrumbs", "hideme", "notable-trait-badge-container", "out-of-band"],
     "cppreference": ["t-navbar", "editsection", "printfooter", "t-plot", "t-image", "toc"],
     "ecma": ["utils", "secnum-utils"],
+    "typescript": ["language-id", "anchor", "whitespace-tight"],
 }
 _ROOTS = {
     "sphinx": ['//div[@role="main"]', '//div[contains(@class,"body")]'],
@@ -702,6 +834,7 @@ _ROOTS = {
     "cppreference": ['//div[@id="mw-content-text"]', '//div[@id="content"]'],
     "stroustrup": ["//body"],
     "ecma": ['//div[@id="spec-container"]', "//body"],
+    "typescript": ['//*[@id="handbook-content"]', "//article"],
 }
 # Where a page's own title is, when it is not the first heading of its text.
 _TITLES = {"cppreference": '//h1[@id="firstHeading"]', "pep": '//h1[contains(@class,"page-title")]'}
@@ -747,6 +880,30 @@ def _fragment(tree, fragment: str):
     return element
 
 
+def _twoslash(tree) -> None:
+    """Make the highlighted code of typescriptlang.org plain lines; hover notes become comments."""
+    for pre in tree.iter("pre"):
+        rows = pre.xpath(f".//div[{_class_has('line')} or {_class_has('meta-line')}] | .//span[{_class_has('error')}]")
+        if not rows:
+            continue
+        lines = []
+        for row in rows:
+            content = row.text_content().replace("\xa0", " ").rstrip()
+            if _class_has_value(row, "error"):
+                message = row.find("span")
+                content = "// error: " + " ".join((message.text_content() if message is not None else content).split())
+            elif _class_has_value(row, "meta-line"):
+                content = "// " + " ".join(content.split()) if content.strip() else ""
+            lines.append(content)
+        for child in list(pre):
+            pre.remove(child)
+        pre.text = "\n".join(lines)
+
+
+def _class_has_value(element, name: str) -> bool:
+    return name in (element.get("class") or "").split()
+
+
 def _heading_text(element) -> str:
     heading = next(iter(element.iter(*_HEADINGS, "dt")), None)
     return " ".join(heading.text_content().replace("¶", "").split()) if heading is not None else ""
@@ -759,6 +916,8 @@ def html_text(data: bytes, kind: str, fragment: str = "") -> tuple[str, str]:
     for name in _CHROME.get(kind, []):
         for element in tree.xpath(f"//*[{_class_has(name)}]"):
             element.drop_tree()
+    if kind == "typescript":
+        _twoslash(tree)
     for button in list(tree.iter("button")):
         button.drop_tree()  # its label would show in the title
     for link in tree.iter("a"):
@@ -837,7 +996,8 @@ def fetch_text(http: httpx.Client, key: str, tick: Tick = no_tick, progress: Pro
         if exc.response.status_code in (404, 410):
             raise BookNotAvailable(url) from exc
         raise
-    return _with_title(title, content).rstrip("\n") + f"\n\n[{manual.title}. Licence: {manual.license}. Source: {url}]\n"
+    text = _with_title(title, content).rstrip("\n") + f"\n\n[{manual.title}. Licence: {manual.license}. Source: {url}]\n"
+    return code.wrap(text, "typescript") if site.kind == "dts" else text
 
 
 def _read(http: httpx.Client, site: Site, page: str, fragment: str, tick: Tick, progress: Progress | None) -> tuple[str, str]:
@@ -849,6 +1009,10 @@ def _read(http: httpx.Client, site: Site, page: str, fragment: str, tick: Tick, 
     if site.kind == "guidelines":
         markdown = _get_text(http, site.base + site.index, tick)
         return ("C++ Core Guidelines" if not page else ""), guideline_text(markdown, page)
+    if site.kind == "dts":
+        source = _get_text(http, site.base + page, tick)
+        body = dts_declaration(source, fragment) if fragment else source
+        return (f"{fragment} ({page})" if fragment else f"lib.{page}"), code.indent(body)
     if site.kind == "pep":
         url = f"https://peps.python.org/pep-{int(page or 0):04d}/"
     elif site.kind == "ecma" and not page:

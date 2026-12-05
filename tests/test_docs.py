@@ -352,7 +352,7 @@ def test_manuals_and_listing():
     assert docs.manual_of("cppreference", "cpp/container/vector").id == "cppreference-cpp"
     assert docs.manual_of("cppreference", "c/io/fprintf").id == "cppreference-c"
     assert docs.manual_of("stroustrup", "bs_faq2.html#x").id == "stroustrup-style"
-    assert {manual.language for manual in docs.MANUALS} == {"Python", "Rust", "C++", "C", "JavaScript"}
+    assert {manual.language for manual in docs.MANUALS} == {"Python", "Rust", "C++", "C", "JavaScript", "TypeScript"}
     books = docs.listing()
     assert len({book.id for book in books}) == len(books)
     assert all(book.key.partition(":")[0] in docs.SITES for book in books)
@@ -375,3 +375,132 @@ def test_random_page():
                 continue
             book = docs.random_page(http, chooser=chooser)
             assert book.source == "docs" and book.key.startswith(manual.site + ":")
+
+
+# -- TypeScript --------------------------------------------------------------
+
+ES5_DTS = """/// <reference no-default-lib="true"/>
+
+declare var NaN: number;
+
+/**
+ * Represents an array.
+ */
+interface Array<T> {
+    /**
+     * Gets the length of the array.
+     */
+    length: number;
+    /**
+     * Calls a function on each element.
+     */
+    map<U>(callbackfn: (value: T, index: number, array: T[]) => U, thisArg?: any): U[];
+    [n: number]: T;
+    readonly [Symbol.unscopables]: object;
+}
+
+interface ArrayConstructor {
+    new (arrayLength?: number): any[];
+    isArray(arg: any): arg is any[];
+}
+
+declare var Array: ArrayConstructor;
+
+/**
+ * Make all properties in T optional
+ */
+type Partial<T> = {
+    [P in keyof T]?: T[P];
+};
+
+type Record<K extends keyof any, T> = {
+    [P in K]: T;
+};
+"""
+TS_SIDEBAR = """<html><body><nav><a href="/docs/">Docs</a>
+<a href="/docs/handbook/intro.html">Handbook</a><a href="/docs/handbook/2/narrowing.html">Narrowing</a>
+<a href="/docs/handbook/2/narrowing.html#typeof">again</a><a href="/play">Playground</a></nav></body></html>"""
+TS_UTILITY = """<html><body><div id="handbook-content"><h1>Utility Types</h1>
+<h2 id="partialtype"><a href="#partialtype" class="anchor before"><svg></svg></a>Partial&lt;Type&gt;</h2>
+<p>Constructs a type with all properties of Type set to optional.</p>
+<pre class="shiki twoslash lsp"><div class="language-id">ts</div><div class='code-container'><code><div class='line'><span>type</span><span> A = Awaited&lt;Promise&lt;string&gt;&gt;;</span></div><div class='meta-line'><span class='popover-prefix'>    </span><span class='popover'><div class='arrow'></div>type A = string</span></div><div class='line'>&nbsp;</div><div class='line'>message();</div><span class="error"><span>This expression is not callable.</span><span class="code">2349</span></span><span class="error-behind">This expression is not callable.</span></code></div></pre>
+<h2 id="requiredtype">Required&lt;Type&gt;</h2><p>Elsewhere.</p></div></body></html>"""
+TS_PAGES = {
+    **INDEX_PAGES,
+    "https://www.typescriptlang.org/docs/handbook/intro.html": TS_SIDEBAR.encode(),
+    "https://www.typescriptlang.org/docs/handbook/utility-types.html": TS_UTILITY.encode(),
+    f"https://raw.githubusercontent.com/microsoft/TypeScript/{docs.TS_RELEASE}/src/lib/es5.d.ts": ES5_DTS.encode(),
+}
+
+
+def test_dts_index():
+    entries = docs._dts(ES5_DTS, "es5.d.ts")
+    names = [entry[0] for entry in entries]
+    assert names == [
+        "NaN", "Array<T>", "Array.length", "Array.map", "Array.Symbol.unscopables", "ArrayConstructor",
+        "ArrayConstructor.isArray", "Partial<T>", "Record<K extends keyof any, T>",
+    ]
+    assert ["Array.map", "method", "es5.d.ts#Array.map"] in entries
+    assert ["Array<T>", "interface", "es5.d.ts#Array"] in entries  # declare var Array shares the page
+    assert not [entry for entry in docs._dts(ES5_DTS, "dom.generated.d.ts") if entry[1] in ("method", "property")]
+
+
+def test_dts_declarations():
+    partial = docs.dts_declaration(ES5_DTS, "Partial")
+    assert partial.startswith("/**\n * Make all properties in T optional\n */\ntype Partial<T> = {")
+    assert partial.endswith("};") and "Record" not in partial
+    array = docs.dts_declaration(ES5_DTS, "Array")
+    assert "interface Array<T> {" in array and "declare var Array: ArrayConstructor;" in array
+    assert "isArray" not in array
+    member = docs.dts_declaration(ES5_DTS, "Array.map")
+    assert member.startswith("interface Array<T> { …\n    /**")
+    assert "Calls a function on each element." in member and "map<U>(" in member and "length" not in member
+    with pytest.raises(BookNotAvailable):
+        docs.dts_declaration(ES5_DTS, "Nothing")
+
+
+def test_typescript_index_and_search():
+    pages = docs._typescript_pages(TS_SIDEBAR, "docs/handbook/intro.html")
+    assert pages == [
+        ["Handbook", "page", "docs/handbook/intro.html"],
+        ["Narrowing", "page", "docs/handbook/2/narrowing.html"],
+    ]
+    assert docs._typescript_pages(TS_UTILITY, "docs/handbook/utility-types.html") == [
+        ["Partial<Type>", "utility type", "docs/handbook/utility-types.html#partialtype"],
+        ["Required<Type>", "utility type", "docs/handbook/utility-types.html#requiredtype"],
+    ]
+    seen: list[str] = []
+    with client(TS_PAGES, seen) as http:
+        books = docs.search(http, "Partial lang:ts")
+        assert titles(books)[:2] == ["Partial<Type>", "Partial<T>"]
+        assert books[1].subjects == "TypeScript · TypeScript standard library declarations · type in lib.es5.d.ts"
+        assert titles(docs.search(http, "Array.map typescript"))[0] == "Array.map"
+        assert titles(docs.search(http, "narrowing ts")) == ["Narrowing"]
+        assert all(not book.subjects.startswith("TypeScript") for book in docs.search(http, "map js"))
+    assert {httpx.URL(url).host for url in seen} >= {"www.typescriptlang.org", "raw.githubusercontent.com"}
+
+
+def test_typescript_pages_are_read():
+    with client(TS_PAGES) as http:
+        content = docs.fetch_text(http, "typescript:docs/handbook/utility-types.html#partialtype")
+        declaration = docs.fetch_text(http, "ts-lib:es5.d.ts#Partial")
+    assert content.startswith("PARTIAL<TYPE>\n\nConstructs a type")
+    assert "  type A = Awaited<Promise<string>>;\n  // type A = string\n  message();\n  // error: This expression is not callable.\n" in content
+    assert "Elsewhere" not in content and "CC-BY-4.0" in content
+    from lectern import code
+
+    assert code.language(declaration) == "typescript"
+    assert "  type Partial<T> = {" in code.strip(declaration) and "Apache-2.0" in declaration
+
+
+def test_typescript_addresses():
+    cases = {
+        "typescript:docs/handbook/2/narrowing.html": "https://www.typescriptlang.org/docs/handbook/2/narrowing.html",
+        "ts-lib:es5.d.ts": f"https://github.com/microsoft/TypeScript/blob/{docs.TS_RELEASE}/src/lib/es5.d.ts",
+    }
+    for key, url in cases.items():
+        assert docs.web_url(key) == url
+        assert docs.recognise(url) == key
+    assert docs.web_url("ts-lib:es5.d.ts#Partial").endswith("/src/lib/es5.d.ts")
+    assert docs.recognise("https://github.com/someone/else") is None
+    assert docs.manual_of("ts-lib", "es5.d.ts#Partial").language == "TypeScript"

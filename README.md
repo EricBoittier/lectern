@@ -99,8 +99,8 @@ dates; use `era:` for when the author lived.
   tutorial and PEPs; the Rust book, Reference, Rustonomicon, Rust by Example and `std`;
   cppreference for C and C++, the C++ Core Guidelines (Stroustrup and Sutter) and
   Stroustrup's FAQs and papers; the C standard's free drafts (N1570, N3220); MDN and
-  ECMA-262. Names find their page (`str.split`, `std::vector`, `Vec`, `printf`,
-  `Array.prototype.map`); `lang:rust` and the like narrow it. Only freely licensed texts
+  ECMA-262; the TypeScript Handbook and its standard library declarations (`lib.*.d.ts`). Names find their page (`str.split`, `std::vector`, `Vec`, `printf`,
+  `Array.prototype.map`, `Partial`); `lang:rust`, `lang:ts` and the like narrow it. Only freely licensed texts
   are included; books such as Stroustrup's or K&R are not.
 - **Start pages** — before a search, each tab shows what it finds for your rabbit holes,
   then what is popular there: Gutenberg's and the Archive's most downloaded, Wikipedia's
