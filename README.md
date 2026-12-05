@@ -222,6 +222,15 @@ be running. `space c f` searches the Zotero library and opens the item, which ne
 Zotero's local API (Settings › Advanced › "Allow other applications on this computer
 to communicate with Zotero").
 
+## Calendar
+
+`space d` shows a month: a dot marks the days you read (cyan), highlighted (yellow),
+wrote in the notebook (magenta) or have a daily note (green). `h` `l` `j` `k` move by
+day and week, `[` `]` by month, `t` back to today; the list beside it holds the day's
+texts, highlights and notes, and `enter` opens one. `d` opens the day's daily note,
+`space D` today's: they follow the vault's settings for Obsidian's Daily notes (folder,
+date format, template), so it is the note Obsidian opens. Every screen shows a clock.
+
 ## Appearance
 
 With kitty modes in `~/.config/kitty/.kmode` and `modes/*.conf`, the app wears their

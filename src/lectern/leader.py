@@ -47,6 +47,8 @@ COMMON: Menu = {
         "Z": ("the shelf to Zotero", "zotero_all"),
         "f": ("find in Zotero and read", "zotero_search"),
     }),
+    "d": ("calendar", "calendar"),
+    "D": ("today's daily note", "daily_note"),
     "o": ("open URL, DOI or arXiv", "open_anything"),
     "r": ("reading aids", "reading"),
     "s": ("shelf", "open_shelf"),

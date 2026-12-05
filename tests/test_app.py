@@ -307,3 +307,18 @@ async def test_random_texts_of_the_gutenberg_tab(app):
         books = app.screen.query_one(BookList).books
         assert sorted(book.id for book in books) == [84, 1342, 2000]
         assert "at random" in app.screen.sub_title
+
+
+async def test_calendar_shows_the_day_and_opens_what_was_read(app):
+    from lectern.app import CalendarScreen
+
+    app.history.opened(app.catalog.get(84))
+    async with app.run_test(size=(110, 32)) as pilot:
+        app.action_calendar()
+        await pilot.pause(0.2)
+        assert isinstance(app.screen, CalendarScreen)
+        assert app.screen.query_one("#day-list").option_count == 1
+        await pilot.press("l", "h", "right_square_bracket", "left_square_bracket", "t")
+        await pilot.press("enter")
+        await pilot.pause(0.5)
+        assert isinstance(app.screen, ReaderScreen) and app.screen.book.id == 84

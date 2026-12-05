@@ -38,7 +38,7 @@ from textual.widgets.option_list import Option
 from textual.worker import get_current_worker
 
 from lectern import (
-    activity, aids, backdrop, citation, code, documents, editor, feeds, font, github, graphics, gutenberg, leader, library, net, notebook, notes,
+    activity, aids, backdrop, citation, code, diary, documents, editor, feeds, font, github, graphics, gutenberg, leader, library, net, notebook, notes,
     pageimages, paths, preview, randoms, sources, starts, text, theme, zotero,
 )
 from lectern import query as queries
@@ -582,6 +582,151 @@ class OpenScreen(ModalScreen[str | None]):
         self.dismiss(event.value.strip() or None)
 
 
+class CalendarScreen(Screen):
+    """A month, with what was read, highlighted and written on each day."""
+
+    BINDINGS = [
+        Binding("escape,q", "app.pop_screen", "Back"),
+        Binding("h,left", "move(-1)", "Day before", show=False, priority=True),
+        Binding("l,right", "move(1)", "Day after", show=False, priority=True),
+        Binding("k", "move(-7)", "Week before", show=False),
+        Binding("j", "move(7)", "Week after", show=False),
+        Binding("left_square_bracket,H", "month(-1)", "Month before"),
+        Binding("right_square_bracket,L", "month(1)", "Month after"),
+        Binding("t", "today", "Today"),
+        Binding("d", "daily", "Daily note"),
+    ]
+
+    DEFAULT_CSS = """
+    CalendarScreen #calendar-body { height: 1fr; }
+    CalendarScreen #month { width: 38; padding: 1 2; }
+    CalendarScreen #day-list { width: 1fr; border-left: solid $primary; }
+    CalendarScreen #calendar-hint { height: 1; color: $text-muted; padding: 0 1; }
+    """
+
+    MARKS = {"read": ("●", "cyan"), "highlight": ("●", "yellow"), "note": ("●", "magenta"), "daily": ("●", "green")}
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.day = datetime.now().date()
+        self.days: dict = {}
+        self.title = "Calendar"
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=True)
+        with Horizontal(id="calendar-body"):
+            yield Static("", id="month", markup=False)
+            yield OptionList(id="day-list")
+        yield Static(
+            "h l j k day/week · [ ] month · t today · d daily note · ↑ ↓ enter open · "
+            "● read  ● highlighted  ● notebook  ● daily note",
+            id="calendar-hint", markup=False,
+        )
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.reload()
+        self.query_one(OptionList).focus()
+
+    def on_screen_resume(self) -> None:
+        self.reload()
+
+    def reload(self) -> None:
+        app = self.app
+        assert isinstance(app, LecternApp)
+        folder = app._notebook_folder()
+        self.days = diary.activity(app.conn, folder)
+        vault = app.notes.vault
+        if vault is not None and vault.is_dir():
+            for day, path in diary.daily_notes(vault).items():
+                moment = datetime.fromtimestamp(path.stat().st_mtime).astimezone()
+                self.days.setdefault(day, []).insert(0, diary.Entry("daily", f"Daily note · {path.stem}", moment, path))
+        self._draw()
+
+    def _draw(self) -> None:
+        import calendar as months
+
+        day = self.day
+        out = Text()
+        out.append(f"{day:%B %Y}\n\n", style="bold")
+        out.append(" Mo  Tu  We  Th  Fr  Sa  Su\n", style="dim")
+        today = datetime.now().date()
+        for week in months.Calendar().monthdatescalendar(day.year, day.month):
+            for cell in week:
+                style = "reverse bold" if cell == day else ("bold underline" if cell == today else "")
+                if cell.month != day.month:
+                    style += " dim"
+                out.append(f"{cell.day:>3}", style=style.strip())
+                kinds = {entry.kind for entry in self.days.get(cell, [])}
+                mark = next((self.MARKS[kind] for kind in ("daily", "note", "highlight", "read") if kind in kinds), None)
+                out.append(mark[0] if mark else " ", style=mark[1] if mark else "")
+            out.append("\n")
+        entries = self.days.get(day, [])
+        counts = {kind: sum(1 for entry in entries if entry.kind == kind) for kind in self.MARKS}
+        out.append(f"\n{day:%A %-d %B}\n", style="bold")
+        out.append(f"{counts['read']} read · {counts['highlight']} highlights · {counts['note']} notes", style="dim")
+        self.query_one("#month", Static).update(out)
+        options = self.query_one(OptionList)
+        options.clear_options()
+        for entry in entries:
+            mark, colour = self.MARKS[entry.kind]
+            options.add_option(Option(Text.assemble((f"{mark} ", colour), (f"{entry.when:%H:%M}  ", "dim"), entry.label)))
+        if not entries:
+            options.add_option(Option(Text("Nothing on this day. d makes its daily note.", style="italic dim"), disabled=True))
+        else:
+            options.highlighted = 0
+        self.sub_title = f"{day:%A %-d %B %Y}"
+
+    def action_move(self, days: int) -> None:
+        self.day = self.day + timedelta(days=days)
+        self._draw()
+
+    def action_month(self, step: int) -> None:
+        month = self.day.month - 1 + step
+        year, month = self.day.year + month // 12, month % 12 + 1
+        import calendar as months
+
+        self.day = self.day.replace(year=year, month=month, day=min(self.day.day, months.monthrange(year, month)[1]))
+        self._draw()
+
+    def action_today(self) -> None:
+        self.day = datetime.now().date()
+        self._draw()
+
+    def action_daily(self) -> None:
+        app = self.app
+        assert isinstance(app, LecternApp)
+        vault = app.notes.vault
+        if vault is None:
+            app.notify("Choose an Obsidian vault first (,): daily notes live there")
+            return
+        try:
+            path = diary.daily_note(vault, self.day)
+        except OSError as exc:
+            app.notify(f"Could not make the daily note: {exc}", severity="error", timeout=8)
+            return
+        app.open_notebook(path)
+
+    @on(OptionList.OptionSelected, "#day-list")
+    def _on_entry(self, event: OptionList.OptionSelected) -> None:
+        event.stop()
+        app = self.app
+        assert isinstance(app, LecternApp)
+        entries = self.days.get(self.day, [])
+        if event.option_index >= len(entries):
+            return
+        entry = entries[event.option_index]
+        if entry.kind in ("note", "daily"):
+            app.open_notebook(entry.value)
+            return
+        book_id, paragraph = entry.value if entry.kind == "highlight" else (entry.value, None)
+        book = app.catalog.find(book_id)
+        if book is None:
+            app.notify("That text is no longer in the catalogue")
+            return
+        app.open_book(book, paragraph)
+
+
 class BibtexScreen(ModalScreen[None]):
     """BibTeX entries, copied already; ``w`` writes them to a file."""
 
@@ -655,7 +800,7 @@ class NotebookScreen(Screen):
         return f"Notebook · {hole} › {path.stem}" if hole else f"Notebook · {path.stem}"
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        yield Header(show_clock=True)
         yield TerminalPane(id="notebook-editor")
         yield Static(
             "alt+h or ctrl+w h: back to the text · in a text, v then n quotes the selection here, space n q the paragraph",
@@ -715,7 +860,7 @@ class FeedsScreen(Screen):
     """
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        yield Header(show_clock=True)
         yield OptionList(id="feeds")
         yield ActivityBar()
         yield Footer()
@@ -813,7 +958,7 @@ class MainScreen(BookActions):
         self._request = 0  # number of the latest search; older answers are dropped
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        yield Header(show_clock=True)
         tabs = Tabs(*(Tab(name, id=source) for source, name in sources.SEARCHABLE.items()), id="sources")
         tabs.can_focus = False
         yield tabs
@@ -1149,7 +1294,7 @@ class BrowseScreen(BookActions):
     """
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        yield Header(show_clock=True)
         with Horizontal():
             with TabbedContent():
                 with TabPane("Bookshelves", id="shelves"):
@@ -1219,7 +1364,7 @@ class ShelfScreen(BookActions):
     """
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        yield Header(show_clock=True)
         with Horizontal(classes="with-preview"):
             yield BookList(id="results")
             yield PreviewPane()
@@ -1334,7 +1479,7 @@ class ReaderScreen(Screen):
         self._busy_timer: Timer | None = None
 
     def compose(self) -> ComposeResult:
-        yield Header()
+        yield Header(show_clock=True)
         with Horizontal(id="body"):
             with Vertical(id="page"):
                 yield LoadingIndicator(id="loading")
@@ -2587,6 +2732,20 @@ class LecternApp(App[None]):
             self.open_book(recent[0])
         else:
             self.notify("Nothing has been read yet")
+
+    def action_calendar(self) -> None:
+        if not isinstance(self.screen, CalendarScreen):
+            self.push_screen(CalendarScreen())
+
+    def action_daily_note(self) -> None:
+        """Today's daily note of the vault, in the notebook's editor."""
+        if self.notes.vault is None:
+            self.notify("Choose an Obsidian vault first (,): daily notes live there")
+            return
+        try:
+            self.open_notebook(diary.daily_note(self.notes.vault, datetime.now().date()))
+        except OSError as exc:
+            self.notify(f"Could not make the daily note: {exc}", severity="error", timeout=8)
 
     def action_open_shelf(self) -> None:
         self.push_screen(ShelfScreen())
