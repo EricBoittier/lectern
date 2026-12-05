@@ -117,7 +117,8 @@ class ChatScreen(Screen):
     @on(TerminalPane.FocusTextRequested)
     def _leave(self) -> None:
         save_transcript(self.app, self)
-        self.app.pop_screen()
+        leave = getattr(self.app, "leave_tab", None)  # to the tab shown before (see workspace)
+        leave(self) if leave else self.app.pop_screen()
 
     @on(TerminalPane.Exited)
     def _ended(self) -> None:

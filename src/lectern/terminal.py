@@ -108,6 +108,8 @@ class TerminalPane(Widget, can_focus=True):
         super().__init__(**kwargs)
         self.leave_with_ctrl_w = True
         self._window_key = False  # ctrl+w was pressed
+        self._drag: tuple[int, int] | None = None  # where a mouse drag began
+        self._selected: tuple[tuple[int, int], tuple[int, int]] | None = None
         self._process: subprocess.Popen | None = None
         self._fd: int | None = None
         self._screen = _Screen(80, 24)
@@ -275,6 +277,55 @@ class TerminalPane(Widget, can_focus=True):
     def on_click(self) -> None:
         self.focus()
 
+    # -- selecting with the mouse: copied at once, as terminal assistants do --
+
+    def on_mouse_down(self, event: events.MouseDown) -> None:
+        if event.button == 1 and self._process is not None:
+            self._drag = (event.x, event.y)
+            self._selected = None
+            self.capture_mouse()
+
+    def on_mouse_move(self, event: events.MouseMove) -> None:
+        if self._drag is not None and (event.x, event.y) != self._drag:
+            self._selected = (self._drag, (event.x, event.y))
+            self.refresh()
+
+    def on_mouse_up(self, event: events.MouseUp) -> None:
+        if self._drag is None:
+            return
+        self.release_mouse()
+        self._drag = None
+        copied = self.selected_text()
+        if copied.strip():
+            self.app.copy_to_clipboard(copied)
+            self.notify(f"📋 copied {len(copied):,} characters", timeout=1.5)
+        self._selected = None
+        self.refresh()
+
+    def _span(self) -> tuple[tuple[int, int], tuple[int, int]] | None:
+        if self._selected is None:
+            return None
+        (x0, y0), (x1, y1) = self._selected
+        return ((y0, x0), (y1, x1)) if (y0, x0) <= (y1, x1) else ((y1, x1), (y0, x0))
+
+    def _in_selection(self, x: int, y: int) -> bool:
+        span = self._span()
+        return span is not None and span[0] <= (y, x) <= span[1]
+
+    def selected_text(self) -> str:
+        """The characters between the ends of the drag, lines without trailing spaces."""
+        span = self._span()
+        if span is None:
+            return ""
+        (y0, x0), (y1, x1) = span
+        lines = []
+        for y in range(max(0, y0), min(y1, self._screen.lines - 1) + 1):
+            row = self._screen.buffer[y]
+            start = x0 if y == y0 else 0
+            end = x1 if y == y1 else self._screen.columns - 1
+            lines.append("".join(row[x].data for x in range(start, min(end, self._screen.columns - 1) + 1)).rstrip())
+        return "\n".join(lines)
+
     # -- rendering ---------------------------------------------------------
 
     def _style(self, char: pyte.screens.Char, cursor: bool) -> Style:
@@ -309,5 +360,7 @@ class TerminalPane(Widget, can_focus=True):
             if not char.data:  # the second half of a wide character
                 continue
             style = base + self._style(char, show_cursor and x == min(cursor.x, self._screen.columns - 1))
+            if self._selected is not None and self._in_selection(x, y):
+                style += Style(reverse=True)
             segments.append(Segment(char.data if char.data.isprintable() else " ", style))
         return Strip(Segment.simplify(segments)).adjust_cell_length(width, base)

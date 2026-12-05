@@ -13,6 +13,7 @@
     kind:pr issue commit user  GitHub; kind:model dataset space paper  Hugging Face
     kind:shelf  kind:pdf epub zotero calibre notes   Library: the shelf, or one kind
     kind:gutenberg  kind:wiki  the Wiki tab: only Gutenberg's books, or only Wikipedia
+    in:hn  in:github  in:pmc   a category tab (News, Code, Papers…): one of its sources
     owner/name  owner/name/folder  owner/name kind:pr   browse a GitHub repository
 """
 

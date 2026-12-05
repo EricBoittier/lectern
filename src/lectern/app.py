@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -53,9 +54,12 @@ from lectern.mailscreen import MailActions
 from lectern.playgroundscreen import PlaygroundActions
 from lectern.shelf import Shelf
 from lectern.terminal import TerminalPane
+from lectern.ui import symbols
 from lectern.ui import tabs as source_tabs
 from lectern.ui.interface import Interface
 from lectern.ui.tabs import SourceTabs
+from lectern import workspace
+from lectern.workspace import WorkspaceActions
 
 CATALOG_MAX_AGE = timedelta(days=7)
 SHELF_KIND = "shelf"  # kind:shelf in the Library tab lists the shelf
@@ -69,7 +73,57 @@ MIX_GUTENBERG = 10  # Gutenberg's books at most, before Wikipedia's
 # --------------------------------------------------------------------------
 
 
-IDLE_HINT = "space menu · ctrl+p commands · F1 keys"
+IDLE_HINT = "/ search · space menu · ctrl+p commands · F1 keys · , settings"
+
+
+def gather(
+    within: tuple[str, ...], run: Callable[[str], list[Book]], tick: Callable[[], None],
+    partial: Callable[[dict[str, list[Book]]], None] = lambda found: None,
+) -> tuple[dict[str, list[Book]], dict[str, Exception]]:
+    """``run`` for each source at once (a category's); what each found, and what failed.
+
+    One source is run in this thread. With several, ``partial`` hears of the
+    answers so far while others are still awaited, so that the quick ones show
+    at once; ``tick`` may raise to abandon them all.
+    """
+    found: dict[str, list[Book]] = {}
+    failed: dict[str, Exception] = {}
+    if len(within) == 1:
+        try:
+            found[within[0]] = run(within[0])
+        except net.Cancelled:
+            raise
+        except Exception as exc:  # noqa: BLE001 - told to the caller
+            failed[within[0]] = exc
+        return found, failed
+    pool = ThreadPoolExecutor(len(within))
+    try:
+        futures = {pool.submit(run, source): source for source in within}
+        pending = set(futures)
+        while pending:
+            tick()
+            done, pending = wait(pending, timeout=0.2, return_when=FIRST_COMPLETED)
+            for future in done:
+                try:
+                    found[futures[future]] = future.result()
+                except net.Cancelled:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - one source must not sink the others
+                    failed[futures[future]] = exc
+            if done and pending and found:
+                partial(dict(found))
+        tick()
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    return found, failed
+
+
+def counts(within: tuple[str, ...], found: dict[str, list[Book]]) -> str:
+    """How many each source found: "24", or "🐙 12 · 🤗 8" in a category ("GH 12 · HF 8" in plain)."""
+    if len(within) == 1:
+        books = found.get(within[0], [])
+        return f"{len(books)}{'+' if len(books) >= sources.SEARCH_LIMIT else ''}"
+    return " · ".join(f"{symbols.badge(source).strip()} {len(found[source])}" for source in within if source in found)
 
 
 class ActivityBar(Static):
@@ -108,28 +162,30 @@ class BookList(OptionList):
         super().__init__(**kwargs)
         self.books: list[Book] = []
 
-    def set_books(self, books: list[Book], extra: dict[int, str] | None = None, show_source: bool = False) -> None:
+    def set_books(self, books: list[Book], extra: dict[int, str] | None = None, show_source: bool = False, keep: bool = False) -> None:
+        """``show_source``: a badge per row (📑 arXiv, 🐙 GitHub…) where sources mix; ``keep`` the highlighted text."""
+        before = self.current if keep else None
         books = list({book.id: book for book in books}.values())  # an id may occur only once
         self.books = books
         self.clear_options()
         options = []
         for book in books:
-            prompt = Text(book.short_title)
+            prompt = Text(f"{symbols.badge(book.source)} ", style="cyan") if show_source else Text()
+            prompt.append(book.short_title)
             if book.authors:
                 prompt.append(f" — {book.authors}", style="dim")
             if book.source in (*sources.WIKIS, "hn", "github", "hf", "mail") and book.subjects:
                 prompt.append(f" — {book.subjects}", style="dim")
             if book.source == sources.LIBRARY:  # where it is: PDF · Zotero · Calibre
                 prompt.append(f"  {sources.holdings.badge(book)}", style="cyan")
-            if show_source and book.source != sources.GUTENBERG:
-                prompt.append(f"  {sources.NAMES.get(book.source, book.source)}", style="cyan")
             prompt.append(f"  {book.language}", style="italic dim")
             if extra and book.id in extra:
                 prompt.append(f"  {extra[book.id]}", style="bold green")
             options.append(Option(prompt, id=str(book.id)))
         self.add_options(options)
         if books:
-            self.highlighted = 0
+            ids = [book.id for book in books]
+            self.highlighted = ids.index(before.id) if before is not None and before.id in ids else 0
 
     def show_message(self, message: str) -> None:
         """Show a line instead of books."""
@@ -579,7 +635,7 @@ class CalendarScreen(Screen):
     """A month (or a week with its tasks), with what was read, highlighted and written on each day."""
 
     BINDINGS = [
-        Binding("escape,q", "app.pop_screen", "Back"),
+        Binding("escape,q", "app.tab_close", "Back"),  # the calendar is a tab: closing it goes to the previous one
         Binding("h,left", "move(-1)", "Day before", show=False, priority=True),
         Binding("l,right", "move(1)", "Day after", show=False, priority=True),
         Binding("k", "move(-7)", "Week before", show=False),
@@ -903,7 +959,7 @@ class NotebookScreen(Screen):
 
     @on(TerminalPane.FocusTextRequested)
     def _leave(self) -> None:
-        self.app.pop_screen()
+        self.app.leave_tab(self)  # type: ignore[attr-defined]  # to the tab shown before, else the text below
 
     @on(TerminalPane.Exited)
     def _ended(self) -> None:
@@ -1028,6 +1084,18 @@ class MainScreen(BookActions):
         self._request = 0  # number of the latest search; older answers are dropped
         self._syncing = False  # the tabs are being rebuilt
         self._mix: list[Book] = []  # Gutenberg's books to show first in the Wiki tab
+        self._within: tuple[str, ...] = ()  # the sources the latest search went to
+        self._hinted = False  # "/ searches" said once
+
+    @property
+    def members(self) -> tuple[str, ...]:
+        """The sources of the tab in front: one, or a category's."""
+        return source_tabs.members(self.source)
+
+    def placeholder(self) -> str:
+        """The search box's hint: the example, and the in: of a category's sources."""
+        narrow = " ".join(f"in:{source_tabs.alias(m)}" for m in self.members) if len(self.members) > 1 else ""
+        return f'/ search {source_tabs.name(self.source)}… author:austen "a phrase" -not sort:new {narrow}  (? help)'
 
     def compose(self) -> ComposeResult:
         app = self.app
@@ -1035,12 +1103,10 @@ class MainScreen(BookActions):
         shown = app.visible_tabs()
         self.source = source_tabs.start_tab(app.catalog.get_meta, shown)
         yield Header(show_clock=True)
-        tabs = SourceTabs(*(Tab(source_tabs.label(source), id=source) for source in shown), active=self.source, id="sources")
+        tabs = SourceTabs(*(Tab(source_tabs.label(tab), id=tab) for tab in shown), active=self.source, id="sources")
         tabs.can_focus = False
         yield tabs
-        yield Input(
-            placeholder='Search… e.g. author:austen date:1850..1900 "a phrase" -not sort:new   (? for help)', id="query"
-        )
+        yield Input(placeholder=self.placeholder(), id="query")
         with Horizontal(classes="with-preview"):
             yield BookList(id="results")
             yield PreviewPane()
@@ -1048,11 +1114,26 @@ class MainScreen(BookActions):
         yield Footer()
 
     def on_mount(self) -> None:
-        self.query_one(Input).focus()
+        self.query_one(BookList).focus()  # keys are commands until / (or a click) goes to the search box
         self.refresh_results()
 
     def current_book(self) -> Book | None:
         return self.query_one(BookList).current
+
+    def _search_label(self, within: tuple[str, ...]) -> str:
+        """The status line's name of what is searched: "💻 Code", "🐙 GitHub" (narrowed), "Wikipedia (en)"."""
+        app = self.app
+        assert isinstance(app, LecternApp)
+        tab = self.source if within == self.members else within[0]
+        out = source_tabs.label(tab) if tab in source_tabs.CATEGORIES else f"{symbols.icon(tab)} {sources.NAMES.get(tab, tab)}".strip()
+        if len(within) == 1 and within[0] in sources.WIKIS:
+            out += f" ({app.wiki_language})"
+        return out
+
+    @staticmethod
+    def _key_of(within: tuple[str, ...]) -> str | tuple[str, ...]:
+        """What a search is cached under: the source, or the sources of a category."""
+        return within[0] if len(within) == 1 else within
 
     def refresh_results(self) -> None:
         app = self.app
@@ -1060,54 +1141,54 @@ class MainScreen(BookActions):
         self._stop_timer()
         self._request += 1
         typed = self.query_one(Input).value
+        mixing = source_tabs.mixes_gutenberg(typed, self.members)
+        within, typed, _ = source_tabs.narrow(typed, self.members)
         try:
             query = queries.parse(typed)
         except queries.QueryError as exc:
             self.sub_title = str(exc)
             return
-        if self.source == sources.LIBRARY and query.kind == SHELF_KIND:
+        self._within = within
+        if within == (sources.LIBRARY,) and query.kind == SHELF_KIND:
             self.show_shelf(query)
             return
         self._mix = []
-        if self.source == WIKI_TAB:  # free reading: Gutenberg's catalogue and Wikipedia together
-            if query.kind == "gutenberg":
-                self.show_gutenberg(replace(query, kind=""))
-                return
-            if query.kind == "wiki":
-                query = replace(query, kind="")
-            elif query.words:
-                self._mix = app.catalog.search(query)[:MIX_GUTENBERG]
-        if self.source != sources.GUTENBERG:
-            name = sources.NAMES[self.source]
-            if self.source in sources.WIKIS:
-                name += f" ({app.wiki_language})"
+        if within == (sources.GUTENBERG,) and self.source != sources.GUTENBERG and not query.empty:
+            self.show_gutenberg(query)  # in:gutenberg in the Wiki tab
+            return
+        if mixing and query.words:  # free reading: Gutenberg's catalogue and Wikipedia together
+            self._mix = app.catalog.search(query)[:MIX_GUTENBERG]
+        if within != (sources.GUTENBERG,):
+            name = self._search_label(within)
             subscriptions = app.feeds.list()
-            if self.source == sources.MAIL and not app.mail_accounts.list():
+            if within == (sources.MAIL,) and not app.mail_accounts.list():
                 self.query_one(BookList).set_books([])
-                self.sub_title = "No mail accounts — M to add one"
+                self.sub_title = "📧 no mail accounts · M adds one" if symbols.emoji() else "No mail accounts · M adds one"
                 return
             if query.empty:
-                self.start_page(name, subscriptions)
+                self.start_page(name, subscriptions, within=within)
                 return
-            if self.source == sources.FEEDS and not subscriptions:
-                self.query_one(BookList).set_books([])
-                self.sub_title = f"{name} — no subscriptions yet; press f in the list to add one"
-                return
-            cached = app.found.get((self.source, query.raw.strip(), app.wiki_language, tuple(subscriptions)))
+            if sources.FEEDS in within and not subscriptions:
+                if within == (sources.FEEDS,):
+                    self.query_one(BookList).set_books([])
+                    self.sub_title = f"{name} · no subscriptions yet; f in the list adds one"
+                    return
+                within = tuple(source for source in within if source != sources.FEEDS)
+            cached = app.found.get((self._key_of(within), query.raw.strip(), app.wiki_language, tuple(subscriptions)))
             if cached and time.monotonic() - cached[0] < self.CACHE_SECONDS:
-                self._show_online(self._request, cached[1], f"{name} — {len(cached[1])} results")
+                self._show_online(self._request, cached[1], f"{name} · {len(cached[1])}")
                 return
-            self.sub_title = f"{name} — loading…" if query.empty else f"{name} — searching…"
+            self.sub_title = f"{name} · {symbols.busy()} searching"
             self.query_one(BookList).show_message(f"Searching {name}…")
             for pane in self.query(PreviewPane):
                 pane.show(None)
-            self.search_online(self._request, self.source, query, app.wiki_language, subscriptions, name)
+            self.search_online(self._request, self._key_of(within), query, app.wiki_language, subscriptions, name)
             return
         books = app.catalog.search(query)
-        self.sub_title = f"{app.catalog.count():,} books — newest first" if query.empty else f"{len(books)} results"
+        self.sub_title = f"{app.catalog.count():,} books · newest first" if query.empty else f"{len(books)} results"
         if query.empty:
             self.query_one(BookList).set_books(books)  # while the start page loads
-            self.start_page("Gutenberg", [], keep=True)
+            self.start_page(self._search_label(within), [], keep=True, within=within)
             return
         if not books and query.words:
             corrected = app.catalog.suggest(query)
@@ -1147,11 +1228,14 @@ class MainScreen(BookActions):
     def show_query(self, source: str, text: str) -> None:
         """A tab with a search typed in, as if by hand."""
         box = self.query_one("#query", Input)
+        tab = source_tabs.tab_for(source, self.app.visible_tabs()) or source  # type: ignore[attr-defined]
+        if self.source != tab:
+            self.query_one("#sources", Tabs).active = tab
+            self.switch_source(tab)
+        if len(self.members) > 1 and source in self.members:
+            text = f"in:{source_tabs.alias(source)} {text}"
         with self.prevent(Input.Changed):
             box.value = text
-        if self.source != source:
-            self.query_one("#sources", Tabs).active = source
-            self.switch_source(source)
         self.refresh_results()
         self.query_one(BookList).focus()
 
@@ -1168,7 +1252,10 @@ class MainScreen(BookActions):
         self.refresh_results()
 
     @work(thread=True, exclusive=True, group="search")
-    def search_online(self, request: int, source: str, query: queries.Query, language: str, subscriptions: list[feeds.Feed], name: str) -> None:
+    def search_online(
+        self, request: int, source: str | tuple[str, ...], query: queries.Query, language: str, subscriptions: list[feeds.Feed], name: str,
+    ) -> None:
+        """Search a source, or a category's sources at once, each list shown as it comes."""
         worker = get_current_worker()
 
         def tick() -> None:
@@ -1177,42 +1264,52 @@ class MainScreen(BookActions):
 
         def warn(message: str) -> None:
             self.app.call_from_thread(self.app.notify, message, severity="warning", timeout=8)
+
+        within = source if isinstance(source, tuple) else (source,)
+
+        def partial(found: dict[str, list[Book]]) -> None:
+            status = f"{name} · {counts(within, found)} · {symbols.busy()}"
+            self.app.call_from_thread(self._show_online, request, source_tabs.mix(found, within), status, None, None, True)
 
         started = time.monotonic()
         try:
             with self.app.activities.run(f"Searching {name}"):  # type: ignore[attr-defined]
-                books = sources.search(source, query, language, tick, subscriptions, warn)
+                found, failed = gather(within, lambda one: sources.search(one, query, language, tick, subscriptions, warn), tick, partial)
         except net.Cancelled:
             return
-        except Exception as exc:
-            self.app.call_from_thread(self._show_online, request, [], f"{name} — search failed: {net.describe(exc)}")
+        if not found:
+            error = net.describe(next(iter(failed.values()))) if failed else "nothing"
+            self.app.call_from_thread(self._show_online, request, [], f"{name} · ✗ search failed: {error}")
             return
-        more = "+" if len(books) >= sources.SEARCH_LIMIT else ""
+        for one, exc in failed.items():
+            warn(f"{sources.NAMES.get(one, one)}: {net.describe(exc)}")
+        books = source_tabs.mix(found, within)
         key = (source, query.raw.strip(), language, tuple(subscriptions))
-        took = f" in {time.monotonic() - started:.1f} s"
-        self.app.call_from_thread(self._show_online, request, books, f"{name} — {len(books)}{more} results{took}", key)
+        status = f"{name} · {counts(within, found)} · {time.monotonic() - started:.1f}s"
+        self.app.call_from_thread(self._show_online, request, books, status, key)
 
-    def start_page(self, name: str, subscriptions: list[feeds.Feed], keep: bool = False) -> None:
+    def start_page(self, name: str, subscriptions: list[feeds.Feed], keep: bool = False, within: tuple[str, ...] = ()) -> None:
         """What a tab shows before a search: the rabbit holes' finds, then what is popular."""
         app = self.app
         assert isinstance(app, LecternApp)
+        within = within or self.members
         try:
             topics = notebook.topics(notebook.directory(app.notes))
         except OSError:
             topics = []
-        key = (self.source, "", app.wiki_language, tuple(subscriptions), tuple(topics))
+        key = (self._key_of(within), "", app.wiki_language, tuple(subscriptions), tuple(topics))
         cached = app.found.get(key)
         if cached and time.monotonic() - cached[0] < self.CACHE_SECONDS:
-            self._show_online(self._request, cached[1], f"{name} — start page", reasons=app.start_reasons.get(key, {}))
+            self._show_online(self._request, cached[1], f"{name} · start", reasons=app.start_reasons.get(key, {}))
             return
         if not keep:
-            self.sub_title = f"{name} — loading…"
+            self.sub_title = f"{name} · {symbols.busy()} loading"
             self.query_one(BookList).show_message(f"Loading {name}…")
-        self.load_start(self._request, self.source, topics, app.wiki_language, subscriptions, name, key, keep)
+        self.load_start(self._request, self._key_of(within), topics, app.wiki_language, subscriptions, name, key, keep)
 
     @work(thread=True, exclusive=True, group="search")
     def load_start(
-        self, request: int, source: str, topics: list[str], language: str, subscriptions: list[feeds.Feed], name: str, key: tuple, keep: bool,
+        self, request: int, source: str | tuple[str, ...], topics: list[str], language: str, subscriptions: list[feeds.Feed], name: str, key: tuple, keep: bool,
     ) -> None:
         worker = get_current_worker()
 
@@ -1223,39 +1320,64 @@ class MainScreen(BookActions):
         def warn(message: str) -> None:
             self.app.call_from_thread(self.app.notify, message, severity="warning", timeout=8)
 
+        within = source if isinstance(source, tuple) else (source,)
+        if sources.FEEDS in within and len(within) > 1 and not subscriptions:
+            within = tuple(one for one in within if one != sources.FEEDS)  # News without feeds: Hacker News
+        pages: dict[str, starts.Start] = {}
+
+        def page(one: str) -> list[Book]:
+            pages[one] = starts.first_page(one, topics, language, tick, subscriptions, warn)
+            return pages[one].books
+
+        def partial(found: dict[str, list[Book]]) -> None:
+            if not keep:
+                reasons = {k: v for start in pages.values() for k, v in start.reasons.items()}
+                status = f"{name} · {counts(within, found)} · {symbols.busy()}"
+                self.app.call_from_thread(self._show_online, request, source_tabs.mix(found, within), status, None, reasons, True)
+
         try:
             with self.app.activities.run(f"Loading {name}"):  # type: ignore[attr-defined]
-                start = starts.first_page(source, topics, language, tick, subscriptions, warn)
+                found, failed = gather(within, page, tick, partial)
         except net.Cancelled:
             return
-        except Exception as exc:
+        if not found:
             if not keep:
-                self.app.call_from_thread(self._show_online, request, [], f"{name} — failed: {net.describe(exc)}")
+                error = net.describe(next(iter(failed.values()))) if failed else "nothing"
+                self.app.call_from_thread(self._show_online, request, [], f"{name} · ✗ failed: {error}")
             return
-        if keep and not start.books:
+        books = source_tabs.mix(found, within)
+        reasons = {k: v for start in pages.values() for k, v in start.reasons.items()}
+        if keep and not books:
             return
-        found = sum(1 for book in start.books if start.reasons.get(book.id, "").startswith("rabbit hole"))
-        status = f"{name} — {found} from your rabbit holes, then {len(start.books) - found} popular" if topics else f"{name} — popular"
-        self.app.start_reasons[key] = start.reasons  # type: ignore[attr-defined]
-        self.app.call_from_thread(self._show_online, request, start.books, status, key, start.reasons)
+        holes = sum(1 for book in books if reasons.get(book.id, "").startswith("rabbit hole"))
+        status = f"{name} · {counts(within, found)}" if len(within) > 1 else name
+        if holes:
+            status += f" · {'🐇 ' if symbols.emoji() else ''}{holes} from your rabbit holes, then {len(books) - holes} popular"
+        else:
+            status += f" · {'🔥 ' if symbols.emoji() else ''}popular"
+        self.app.start_reasons[key] = reasons  # type: ignore[attr-defined]
+        self.app.call_from_thread(self._show_online, request, books, status, key, reasons)
 
     def _show_online(
         self, request: int, books: list[Book], status: str, key: tuple | None = None, reasons: dict[int, str] | None = None,
+        partial: bool = False,
     ) -> None:
+        """Show what a search found; ``partial``: more is coming, the highlighted text stays."""
         if key:
             found = self.app.found  # type: ignore[attr-defined]
             found[key] = (time.monotonic(), books)
             while len(found) > 50:
                 del found[next(iter(found))]
         if request == self._request and self.is_attached:
-            if self._mix and self.source == WIKI_TAB:  # Gutenberg's first, labelled
+            if self._mix and WIKI_TAB in self._within:  # Gutenberg's first, with their badge
                 mix = self._mix
                 books = [*mix, *(book for book in books if book.id not in {b.id for b in mix})]
-                reasons = {**{book.id: "Gutenberg" for book in mix}, **(reasons or {})}
-                status += f" · {len(mix)} from Gutenberg"
+                status += f" · {symbols.badge(sources.GUTENBERG).strip()} {len(mix)} Gutenberg"
             results = self.query_one(BookList)
-            results.set_books(books, reasons)
-            if not books:
+            results.set_books(books, reasons, show_source=len(self._within) > 1 or bool(self._mix), keep=partial)
+            if not books and partial:
+                results.show_message(f"{symbols.busy()} still searching…")
+            elif not books:
                 results.show_message("Nothing found" if "failed" not in status else "The search failed; enter in the search box tries again")
             self.sub_title = status
             for pane in self.query(PreviewPane):
@@ -1270,38 +1392,46 @@ class MainScreen(BookActions):
     def _on_changed(self) -> None:
         self._stop_timer()
         self._request += 1  # answers to the previous query are now stale
-        if self.source in (sources.GUTENBERG, sources.LIBRARY):  # both local: search as you type
+        typed = self.query_one("#query", Input).value
+        within = source_tabs.narrow(typed, self.members)[0]
+        if all(source in (sources.GUTENBERG, sources.LIBRARY) for source in within):  # local: search as you type
             self._timer = self.set_timer(self.SEARCH_DELAY, self.refresh_results, name="search")
-        elif self.source == WIKI_TAB:  # Gutenberg's part at once, Wikipedia's on enter
+        elif source_tabs.mixes_gutenberg(typed, self.members):  # Gutenberg's part at once, the rest on enter
             self._timer = self.set_timer(self.SEARCH_DELAY, self._preview_gutenberg, name="search")
         else:  # be gentle with other people's servers: search on enter only
-            self.sub_title = f"{sources.NAMES[self.source]} — press enter to search"
+            self.sub_title = f"{self._search_label(within)} · {symbols.enter_to_search()}"
 
     def _preview_gutenberg(self) -> None:
         self._timer = None
+        mixing = source_tabs.mixes_gutenberg(self.query_one("#query", Input).value, self.members)
+        within, typed, _ = source_tabs.narrow(self.query_one("#query", Input).value, self.members)
         try:
-            query = queries.parse(self.query_one("#query", Input).value)
+            query = queries.parse(typed)
         except queries.QueryError as exc:
             self.sub_title = str(exc)
             return
-        if query.kind not in ("", "gutenberg") or not query.words:
-            self.sub_title = f"{source_tabs.label(WIKI_TAB)} — press enter to search"
+        if not mixing or not query.words:
+            self.sub_title = f"{self._search_label(within)} · {symbols.enter_to_search()}"
             return
-        self.show_gutenberg(replace(query, kind=""), preview=query.kind != "gutenberg")
+        self.show_gutenberg(query, preview=True)
 
     def show_gutenberg(self, query: queries.Query, preview: bool = False) -> None:
         """The Wiki tab's Gutenberg part: the local catalogue, searched at once."""
         app = self.app
         assert isinstance(app, LecternApp)
         books = app.catalog.search(query)
-        self.query_one(BookList).set_books(books, {book.id: "Gutenberg" for book in books})
-        more = " · enter searches Wikipedia too" if preview else ""
-        self.sub_title = f"Gutenberg — {len(books)} results{more}"
+        self.query_one(BookList).set_books(books, show_source=True)
+        more = f" · {symbols.enter_to_search()} {source_tabs.name(self.source)} too" if preview else ""
+        self.sub_title = f"Gutenberg · {len(books)}{more}"
         for pane in self.query(PreviewPane):
             pane.show(self.current_book())
 
     @on(Input.Submitted, "#query")
     def _on_submitted(self) -> None:
+        stray = source_tabs.narrow(self.query_one("#query", Input).value, self.members)[2]
+        if stray:
+            inside = " ".join(f"in:{source_tabs.alias(m)}" for m in self.members)
+            self.app.notify(f"in:{stray} is not in {source_tabs.name(self.source)} ({inside}); searching all of it", severity="warning", timeout=5)
         if self._timer or self.source != sources.GUTENBERG:
             self.refresh_results()
         self.query_one(BookList).focus()
@@ -1321,11 +1451,17 @@ class MainScreen(BookActions):
             self.query_one(BookList).set_books([])
             self._stop_timer()
             self._request += 1
-            online = self.source != sources.GUTENBERG and (
-                self.query_one(Input).value.strip() or self.source in sources.ALWAYS_LISTED
+            box = self.query_one("#query", Input)
+            box.placeholder = self.placeholder()
+            within, rest, stray = source_tabs.narrow(box.value, self.members)
+            if stray:  # an in: of the tab before names none of this one's sources
+                with self.prevent(Input.Changed):
+                    box.value = rest
+            online = within != (sources.GUTENBERG,) and (
+                box.value.strip() or any(source in sources.ALWAYS_LISTED for source in within)
             )
             if online:  # the user may be cycling past this source
-                self.sub_title = sources.NAMES[self.source]
+                self.sub_title = self._search_label(within)
                 self._timer = self.set_timer(self.SWITCH_DELAY, self.refresh_results, name="search")
             else:
                 self.refresh_results()
@@ -1357,7 +1493,7 @@ class MainScreen(BookActions):
         assert isinstance(app, LecternApp)
         self.sync_tabs()
         current = app.feeds.list()
-        if current != self._feeds and self.source == sources.FEEDS:
+        if current != self._feeds and sources.FEEDS in self.members:
             self.refresh_results()
         self._feeds = current
 
@@ -1369,8 +1505,13 @@ class MainScreen(BookActions):
         wanted = app.visible_tabs()
         tabs = self.query_one("#sources", SourceTabs)
         if [tab.id for tab in tabs.query(Tab)] == wanted:
+            full = getattr(tabs, "_full", {})
+            if full and any(tab.id and full.get(tab.id) != source_tabs.label(tab.id) for tab in tabs.query(Tab)):
+                tabs.relabel()  # the symbols setting changed
+                self.query_one("#query", Input).placeholder = self.placeholder()
             return
-        target = self.source if self.source in wanted else wanted[0]
+        # a category split into its sources goes on as its first source, and the other way round
+        target = source_tabs.tab_for(self.source, wanted) or source_tabs.tab_for(self.members[0], wanted) or wanted[0]
         self._syncing = True
         try:
             await tabs.clear()
@@ -1393,16 +1534,21 @@ class MainScreen(BookActions):
         def done(code: str | None) -> None:
             if code and code != app.wiki_language:
                 app.wiki_language = code
-                if self.source in sources.WIKIS:
+                if any(source in sources.WIKIS for source in self.members):
                     self.query_one(BookList).set_books([])
                     self.refresh_results()
 
         app.push_screen(LanguageScreen(app.wiki_language), done)
 
-    def descend(self, search: str) -> None:
-        """List what is inside an entry; backspace leads back."""
+    def descend(self, search: str, source: str = "") -> None:
+        """List what is inside an entry; backspace leads back.
+
+        In a category the search stays with the entry's source: in:github owner/name.
+        """
         box = self.query_one("#query", Input)
         self._trail.append(box.value)
+        if len(self.members) > 1 and source in self.members:
+            search = f"in:{source_tabs.alias(source)} {search}"
         with self.prevent(Input.Changed):
             box.value = search
         self.refresh_results()
@@ -1422,9 +1568,16 @@ class MainScreen(BookActions):
         return True
 
     def on_key(self, event) -> None:
-        if event.key == "escape" and self.query_one(Input).has_focus:
+        box = self.query_one(Input)
+        if event.key == "escape" and box.has_focus:
             self.query_one(BookList).focus()
             event.stop()
+        elif (
+            not box.has_focus and event.is_printable and not self._hinted
+            and event.key not in self.active_bindings and event.key != "space"
+        ):  # a letter that does nothing on the list: say where searching is, once
+            self._hinted = True
+            self.app.notify("/ searches · keys on the list are commands (F1 lists them)", timeout=4)
 
     @on(OptionList.OptionSelected)
     def _on_selected(self, event: OptionList.OptionSelected) -> None:
@@ -1435,18 +1588,23 @@ class MainScreen(BookActions):
         app = self.app
         assert isinstance(app, LecternApp)
         self._request += 1
-        name = sources.NAMES.get(self.source, self.source)
-        if self.source == sources.GUTENBERG:
+        within = source_tabs.narrow(self.query_one("#query", Input).value, self.members)[0]
+        self._within = within
+        name = self._search_label(within)
+        dice = "🎲 " if symbols.emoji() else ""
+        if within == (sources.GUTENBERG,):
+            self._mix = []
             books = randoms.random_gutenberg(app.catalog)
-            self._show_online(self._request, books, f"{name} — {len(books)} at random (ctrl+r for more)")
+            self._show_online(self._request, books, f"{name} · {dice}{len(books)} at random (ctrl+r more)")
             return
-        self._mix = randoms.random_gutenberg(app.catalog, MIX_GUTENBERG // 2) if self.source == WIKI_TAB else []
-        self.sub_title = f"{name} — picking at random…"
+        mixing = source_tabs.mixes_gutenberg(self.query_one("#query", Input).value, self.members)
+        self._mix = randoms.random_gutenberg(app.catalog, MIX_GUTENBERG // 2) if mixing else []
+        self.sub_title = f"{name} · {dice}{symbols.busy()} picking at random"
         self.query_one(BookList).show_message(f"Picking from {name} at random…")
-        self.load_random(self._request, self.source, app.wiki_language, app.feeds.list(), name)
+        self.load_random(self._request, self._key_of(within), app.wiki_language, app.feeds.list(), name)
 
     @work(thread=True, exclusive=True, group="search")
-    def load_random(self, request: int, source: str, language: str, subscriptions: list[feeds.Feed], name: str) -> None:
+    def load_random(self, request: int, source: str | tuple[str, ...], language: str, subscriptions: list[feeds.Feed], name: str) -> None:
         worker = get_current_worker()
 
         def tick() -> None:
@@ -1456,15 +1614,20 @@ class MainScreen(BookActions):
         def warn(message: str) -> None:
             self.app.call_from_thread(self.app.notify, message, severity="warning", timeout=8)
 
+        within = source if isinstance(source, tuple) else (source,)
+        each = max(3, 10 // len(within))
+        dice = "🎲 " if symbols.emoji() else ""
         try:
             with self.app.activities.run(f"Picking from {name}"):  # type: ignore[attr-defined]
-                books = randoms.random_books(source, 10, language, tick, subscriptions, warn)
+                found, failed = gather(within, lambda one: randoms.random_books(one, each, language, tick, subscriptions, warn), tick)
         except net.Cancelled:
             return
-        except Exception as exc:
-            self.app.call_from_thread(self._show_online, request, [], f"{name} — random failed: {net.describe(exc)}")
+        if not found:
+            error = net.describe(next(iter(failed.values()))) if failed else "nothing"
+            self.app.call_from_thread(self._show_online, request, [], f"{name} · ✗ random failed: {error}")
             return
-        self.app.call_from_thread(self._show_online, request, books, f"{name} — {len(books)} at random (ctrl+r for more)")
+        books = source_tabs.mix(found, within)
+        self.app.call_from_thread(self._show_online, request, books, f"{name} · {dice}{len(books)} at random (ctrl+r more)")
 
     def action_search(self) -> None:
         inp = self.query_one(Input)
@@ -1774,7 +1937,7 @@ class ReaderScreen(Screen):
         if self.loaded:  # downloading again failed: keep what we have
             self._update_status()
         elif self.is_current:  # the user may have left already
-            self.app.pop_screen()
+            self.app.close_tab(self)  # type: ignore[attr-defined]
 
     def _show(self, paras: list[str], formulas: dict[int, str] | None = None) -> None:
         if not self.is_attached:
@@ -2561,6 +2724,35 @@ class ReaderScreen(Screen):
         assert isinstance(app, LecternApp)
         app.send_to_zotero([self.book])
 
+    def on_book_view_reference_action(self, message: BookView.ReferenceAction) -> None:
+        """An entry of the references: open it, show its BibTeX, or send it to Zotero."""
+        from lectern import bibliography
+
+        app = self.app
+        assert isinstance(app, LecternApp)
+        reference = bibliography.from_entry(self.view.paras[message.paragraph])
+        if message.action == "open":
+            target = bibliography.target(reference)
+            if target:
+                app.open_location(target)
+            else:
+                app.notify("This reference has no DOI, arXiv number or address")
+        elif message.action == "bibtex":
+            entry = citation.bibtex(reference)
+            app.copy_to_clipboard(entry)
+            app.push_screen(BibtexScreen(f"BibTeX for “{reference.title[:60]}”", entry))
+        elif message.action == "zotero":
+
+            def send() -> None:
+                try:
+                    zotero.save([reference])
+                except Exception as exc:
+                    app.call_from_thread(app.notify, f"Zotero: {net.describe(exc)}", severity="error", timeout=8)
+                else:
+                    app.call_from_thread(app.notify, f"Added “{reference.title[:60]}” to Zotero")
+
+            app.run_worker(send, thread=True)
+
     def action_obsidian(self) -> None:
         app = self.app
         assert isinstance(app, LecternApp)
@@ -2606,7 +2798,7 @@ class ReaderScreen(Screen):
             unsaved = self.panel.unsaved()
             if unsaved:
                 self._save_note(*unsaved)
-            self.app.pop_screen()
+            self.app.close_tab(self)  # type: ignore[attr-defined]  # to the previous tab, else the lists
 
     def action_reload(self) -> None:
         if self.loaded:
@@ -2670,7 +2862,7 @@ class ReaderScreen(Screen):
 # --------------------------------------------------------------------------
 
 
-class LecternApp(BrowserActions, PlaygroundActions, MailActions, Interface, App[None]):
+class LecternApp(WorkspaceActions, BrowserActions, PlaygroundActions, MailActions, Interface, App[None]):
     TITLE = "Lectern"
     CSS = """
     Screen { layers: base leader; }
@@ -2682,8 +2874,9 @@ class LecternApp(BrowserActions, PlaygroundActions, MailActions, Interface, App[
     BINDINGS = [
         Binding("ctrl+q", "quit", "Quit", show=False, priority=True),
         Binding("space", "leader", "Menu"),
-        Binding("f1", "keys", "Keys"),
+        Binding("f1", "keys", "Keys", priority=True),  # in the search box too (ctrl+p, the palette, is priority already)
         Binding("Z", "zen", "Zen mode", show=False),
+        *workspace.BINDINGS,  # the tabs of open items
     ]
 
     def __init__(self, db_path: Path | None = None, location: str | None = None) -> None:
@@ -2715,11 +2908,16 @@ class LecternApp(BrowserActions, PlaygroundActions, MailActions, Interface, App[
     def on_mount(self) -> None:
         readingthemes.register(self)
         starts.set_arxiv_categories(self.catalog.get_meta(starts.ARXIV_KEY, ""))
+        symbols.set_mode(self.catalog.get_meta(symbols.META_KEY, "emoji"))
         self.set_class(self.catalog.get_meta("zen", "") == "on", "zen")
         self.configure_websearch()
+        from lectern import newsdesk
+
+        newsdesk.configure(self.catalog.get_meta)  # Settings › News; X joins News when it has a token
         fontpicker.on_start(self, self._write)
         self._apply_theme()
         self.push_screen(MainScreen())
+        self.start_workspace()  # the tabs of open items, those of last time not loaded yet
         self.update_backdrop()
         if self.catalog.is_empty():
             self.push_screen(CatalogScreen(), self._after_catalog)
@@ -2732,7 +2930,7 @@ class LecternApp(BrowserActions, PlaygroundActions, MailActions, Interface, App[
 
     def _after_catalog(self, ok: bool | None) -> None:
         main = self.screen
-        if isinstance(main, MainScreen) and main.source == sources.GUTENBERG:
+        if isinstance(main, MainScreen) and main.members == (sources.GUTENBERG,):
             main.refresh_results()
 
     @property
@@ -2785,8 +2983,10 @@ class LecternApp(BrowserActions, PlaygroundActions, MailActions, Interface, App[
             if book.title != "README":
                 listing = book.key.removeprefix("repo:")
         if listing and isinstance(self.screen, MainScreen):
-            self.screen.descend(listing)
+            self.screen.descend(listing, book.source)
             return
+        if self.show_open_text(book, paragraph):
+            return  # its tab was open already
         self.push_screen(ReaderScreen(book, paragraph))
 
     @work(thread=True, exclusive=True, group="open")
@@ -3103,6 +3303,8 @@ class LecternApp(BrowserActions, PlaygroundActions, MailActions, Interface, App[
         if isinstance(event, events.Key):
             if event.key == "down" and isinstance(self.screen, MainScreen) and self.screen.leave_search_box():
                 return  # at once, so that the next key goes to the list
+            if self.workspace_key(event):
+                return  # alt+1…9 (over a program too), g t, g T
             if isinstance(self.focused, TerminalPane) and self._leader is None:
                 self.focused.press(event.key, event.character)
                 return  # every key is the program's
@@ -3292,8 +3494,21 @@ class LecternApp(BrowserActions, PlaygroundActions, MailActions, Interface, App[
         self.action_settings("library")
 
     def visible_tabs(self) -> list[str]:
-        """The source tabs shown, in order (Settings › Tabs)."""
+        """The tabs shown, categories and sources, in order (Settings › Tabs)."""
         return source_tabs.visible(self.catalog.get_meta, bool(self.mail_accounts.list()))
+
+    def set_symbols(self, mode: str) -> None:
+        """Emoji or plain words in the tabs, rows, status lines and menu."""
+        symbols.set_mode(mode)
+        self.catalog.set_meta(symbols.META_KEY, symbols.mode)
+        main = self._main()
+        if main is not None:
+            main.sync_tabs()
+            main.refresh_results()
+
+    def action_toggle_symbols(self) -> None:
+        self.set_symbols("plain" if symbols.emoji() else "emoji")
+        self.notify(f"Symbols: {symbols.mode}" + (" 📄 💻 📰" if symbols.emoji() else ""))
 
     def action_library(self) -> None:
         """Go to the Library tab, leaving the text that is open."""
@@ -3308,11 +3523,9 @@ class LecternApp(BrowserActions, PlaygroundActions, MailActions, Interface, App[
             self.pop_screen()
         if not isinstance(self.screen, MainScreen):
             return
-        from lectern.ui import tabs as tab_layout
-
-        shown = [source for source, on in tab_layout.layout(self.catalog.get_meta) if on]
-        if sources.WEBSEARCH in shown:
-            self.screen.query_one("#sources", Tabs).active = sources.WEBSEARCH
+        tab = source_tabs.tab_for(sources.WEBSEARCH, self.visible_tabs())
+        if tab:
+            self.screen.query_one("#sources", Tabs).active = tab
             self.screen.action_search()
         else:
             self.notify("The Web search tab is hidden: switch it on in Settings (,) › Tabs")
@@ -3514,6 +3727,7 @@ class LecternApp(BrowserActions, PlaygroundActions, MailActions, Interface, App[
             self.notify(f"Could not add the quote: {exc}", severity="error", timeout=8)
             return
         self.notify(f"Quoted in “{path.stem}”")
+        self.tab_quoted(book.id, path)  # the text's tab joins the note's rabbit hole
         if isinstance(self.screen, ReaderScreen):
             self.screen._update_status()
 
@@ -3619,7 +3833,10 @@ class LecternApp(BrowserActions, PlaygroundActions, MailActions, Interface, App[
         """Paste a passage with its citation into the running chat's prompt, unsent."""
         from lectern import assistantscreen
 
-        return assistantscreen.quote(self, book, item)
+        quoted = assistantscreen.quote(self, book, item)
+        if quoted:
+            self.tab_quoted_into_chat(book.id)  # the text's tab joins the chat's rabbit hole
+        return quoted
 
     def action_agenda(self) -> None:
         """The calendar's week, with the tasks due."""
@@ -3661,6 +3878,7 @@ class LecternApp(BrowserActions, PlaygroundActions, MailActions, Interface, App[
 
     async def action_quit(self) -> None:
         self.update_reading_log(quiet=True)
+        self.workspace.save()  # the open tabs, with their places, for next time
         await super().action_quit()
 
     def _current_note(self) -> Path | None:

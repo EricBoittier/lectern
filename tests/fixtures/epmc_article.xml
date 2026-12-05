@@ -1,0 +1,10 @@
+<?xml version="1.0"?><article xmlns:xlink="http://www.w3.org/1999/xlink"><front><article-meta>
+<title-group><article-title>Estimation</article-title></title-group></article-meta></front>
+<body><sec><title>Results</title><p>As shown <xref ref-type="bibr" rid="bib1">[1]</xref>.</p>
+<table-wrap id="tbl1"><label>Table 1</label><caption><p>Parameter values.</p></caption><alt-text>Table 1</alt-text>
+<table><thead><tr><th>Parameter</th><th>Mean</th></tr></thead><tbody><tr><td>c0</td><td>14.781</td></tr><tr><td>cb</td><td>2.9253</td></tr></tbody></table></table-wrap>
+<fig id="fig1"><label>Fig. 1</label><caption><p>Contact rate.</p></caption><graphic/></fig></sec></body>
+<back><ref-list><ref id="bib1"><label>1</label><element-citation publication-type="journal">
+<person-group person-group-type="author"><name><surname>Carlos</surname><given-names>W.G.</given-names></name><name><surname>Dela Cruz</surname><given-names>C.S.</given-names></name><name><surname>Cao</surname><given-names>B.</given-names></name><name><surname>Jamil</surname><given-names>S.</given-names></name></person-group>
+<article-title>Novel Wuhan (2019-nCoV) coronavirus</article-title><source>Am J Respir Crit Care Med</source><year>2020</year>
+<pub-id pub-id-type="doi">10.1164/rccm.2014P7</pub-id></element-citation></ref></ref-list></back></article>

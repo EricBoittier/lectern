@@ -119,6 +119,10 @@ class Book:
             from lectern import holdings
 
             return holdings.web_url(self.key)
+        if self.source in ("reddit", "bsky", "mastodon", "lobsters", "lemmy", "devto", "x"):
+            from lectern import newsdesk
+
+            return newsdesk.web_url(self.source, self.key)
         if self.source in ("web", "mail"):  # mail: an IMAP URL (RFC 5092)
             return self.key
         language, _, title = self.key.partition(":")

@@ -11,7 +11,7 @@ def test_prose_headings_and_references():
         '<div><p>A <b>bold</b>\nclaim.<sup class="reference">[1]</sup></p>'
         '<div class="mw-heading"><h2>History</h2><span class="mw-editsection">[edit]</span></div>'
         "<h3>Early days</h3><p>More<br/></p></div>"
-    ) == ["A bold claim.", "HISTORY", "Early days", "More"]
+    ) == ["A bold claim.[1]", "HISTORY", "Early days", "More"]
 
 
 def test_skips_nested_chrome():
@@ -37,7 +37,7 @@ def test_verse_and_preformatted():
 
 def test_tables_become_rows():
     assert blocks("<table><tr><th>Name</th><th>Age</th></tr><tr><td><p>Ada</p></td><td>36</td></tr></table>") == [
-        "  Name | Age\n  Ada | 36"
+        "  \u2062Name | Age\n  \u2064Ada | 36"
     ]
 
 

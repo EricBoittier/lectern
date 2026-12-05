@@ -140,6 +140,19 @@ def test_rabbit_holes_list_their_notes(tmp_path: Path):
     assert notebook.topics(folder)[0] == "Recursive self-improvement"
 
 
+def test_an_indented_marker_still_finds_the_list(tmp_path: Path):
+    """Editors indent the end marker under the last list item; the list is rewritten, not added again."""
+    hole = notebook.create_hole(tmp_path, "Burrows")
+    (hole / "One.md").write_text("# One\n")
+    notebook.refresh_index(hole)
+    index = notebook.index(hole)
+    index.write_text(index.read_text().replace(f"\n{notebook.INDEX_END}", f"\n  {notebook.INDEX_END}"))
+    (hole / "Two.md").write_text("# Two\n")
+    notebook.refresh_index(hole)
+    content = index.read_text()
+    assert content.count("## Notes") == 1 and content.count(notebook.INDEX_BEGIN) == 1 and "|Two]]" in content
+
+
 # -- citation keys from Zotero -------------------------------------------------
 
 FIELDS = {1: "title", 2: "url", 3: "DOI", 4: "ISBN", 5: "extra", 6: "archiveID", 7: "citationKey"}
@@ -275,3 +288,12 @@ def test_bibliography_file_setting(tmp_path: Path):
     assert notebook.bibliography_file() == str(Path.home() / "Zotero" / "My Library.bib")
     path = notebook.create(tmp_path, "Notes")
     assert f'bibliography: ["{Path.home()}/Zotero/My Library.bib", "references.bib"]' in path.read_text()
+
+
+def test_terminal_pane_copies_what_the_mouse_selects():
+    pane = TerminalPane()
+    pane.feed(b"hello world\r\nsecond line")
+    pane._selected = ((6, 0), (5, 1))  # from "world" to "second"
+    assert pane.selected_text() == "world\nsecond"
+    pane._selected = ((5, 1), (0, 0))  # dragged backwards
+    assert pane.selected_text() == "hello world\nsecond"

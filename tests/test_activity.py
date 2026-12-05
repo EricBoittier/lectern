@@ -69,14 +69,14 @@ async def test_search_shows_what_it_waits_for_and_is_cached(app, monkeypatch):
         await pilot.pause(0.4)
         results = app.screen.query_one(BookList)
         assert results.option_count == 1 and not results.books and results.has_focus
-        assert "Searching Wikipedia (en) — waiting for example.org" in app.screen.query_one(ActivityBar)._shown
+        assert "Wikipedia (en) — waiting for example.org" in app.screen.query_one(ActivityBar)._shown
         release.set()
         await pilot.pause(0.5)
         assert results.has_focus and results.current.title == "T"
         assert app.screen.query_one(ActivityBar)._shown == ""
         app.screen.refresh_results()
         await pilot.pause(0.2)
-        assert calls == ["kind:wiki t"] and len(results.books) == 1
+        assert calls == ["t"] and len(results.books) == 1
 
 
 async def test_reader_shows_progress_and_esc_cancels(app, monkeypatch):

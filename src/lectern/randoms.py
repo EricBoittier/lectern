@@ -13,7 +13,7 @@ from typing import Callable
 
 import httpx
 
-from lectern import docs, documents, feeds, github, holdings, huggingface, net, news, papers, remote, sources
+from lectern import docs, documents, feeds, github, holdings, huggingface, net, news, newsdesk, papers, remote, sources
 from lectern.catalog import _COLUMNS, Book, Catalog, _row_to_book
 from lectern.remote import MAX_SEARCH_WAIT, SEARCH_LIMIT, Tick, make_book, no_tick
 
@@ -86,6 +86,8 @@ def random_books(
         books = holdings.random_books(count, tick, warn)
     elif source == sources.BROWSER:  # pages kept or visited long ago, found again
         books = _sample(sources.search(source, "kind:bookmark", language, tick, subscriptions, warn), count)
+    elif newsdesk.handles(source):  # a few of what is on its front page now
+        books = _sample(sources.search(source, "", language, tick, subscriptions, warn), count)
     elif source == sources.WEBSEARCH:
         raise NothingFound("a search engine has no random pages; try the Browser tab or Wikipedia")
     elif source in sources.SEARCHABLE:

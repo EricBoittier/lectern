@@ -199,10 +199,10 @@ def epmc_text(http: httpx.Client, pmcid: str, tick: Tick = no_tick) -> str:
 
 _JATS_SKIP = {
     "graphic", "media", "supplementary-material", "permissions", "journal-meta", "author-notes", "aff",
-    "object-id", "inline-graphic", "custom-meta-group", "xref-group", "processing-meta",
+    "object-id", "inline-graphic", "alt-text", "custom-meta-group", "xref-group", "processing-meta",
 }
 _JATS_BLOCKS = {
-    "p": "p", "list-item": "li", "caption": "div", "fig": "div", "table-wrap": "div",
+    "p": "p", "list-item": "li", "caption": "div", "fig": "figure", "table-wrap": "figure",
     "abstract": "section", "sec": "section", "ack": "section", "body": "section", "back": "section",
     "disp-quote": "blockquote", "boxed-text": "section", "statement": "div", "verse-group": "div",
     "table": "table", "thead": "thead", "tbody": "tbody", "tr": "tr", "td": "td", "th": "th",
@@ -239,15 +239,26 @@ def jats_text(data: bytes) -> str:
                 out.append(f" {body} " if name == "inline-formula" else f"<p>{body}</p>")
         elif name == "break":
             out.append("<br>")
+        elif name == "label" and local(element.getparent()) in ("fig", "table-wrap"):
+            pass  # goes into the caption
+        elif name == "caption" and local(element.getparent()) in ("fig", "table-wrap"):
+            parent = element.getparent()
+            label = next((" ".join("".join(c.itertext()).split()) for c in parent if local(c) == "label"), "")
+            out.append(f"<figcaption>{escape(label)}{'. ' if label and not label.endswith('.') else ' '}{escape(element.text or '')}")
+            for child in element:
+                emit(child, depth)
+            out.append("</figcaption>")
         elif name == "ref-list":
-            out.append("<h2>References</h2><ol>")
+            out.append("<h2>References</h2>")
+            number = 0
             for ref in element:
                 if local(ref) == "ref":
-                    words = " ".join(
-                        t for c in ref if local(c) and local(c) != "label" for t in c.itertext() if t.strip()
+                    number += 1
+                    label = next((" ".join("".join(c.itertext()).split()) for c in ref if local(c) == "label"), "") or str(number)
+                    words = _jats_reference(ref) or " ".join(
+                        " ".join(t.split()) for c in ref if local(c) and local(c) != "label" for t in c.itertext() if t.strip()
                     )
-                    out.append(f"<li>{escape(words)}</li>")
-            out.append("</ol>")
+                    out.append(f"<p>[{escape(label.strip('[]. '))}] {escape(words)}</p>")
         else:
             section = name in ("sec", "abstract", "ack")
             if name == "title":
@@ -294,6 +305,46 @@ def jats_text(data: bytes) -> str:
         if local(child) in ("body", "back", "floats-group"):
             emit(child, 0)
     return htmltext.convert("".join(out), figures=True)[0]
+
+
+def _jats_reference(ref) -> str:
+    """An entry as ``Smith J, Doe A, … et al. (2020). “Title.” Journal 12. doi:…``, from a structured citation."""
+    citation = next((c for c in ref.iter() if local(c) in ("element-citation", "mixed-citation", "citation")), None)
+    if citation is None:
+        return ""
+
+    def text(name: str) -> str:
+        found = next((e for e in citation.iter() if local(e) == name), None)
+        return " ".join("".join(found.itertext()).split()) if found is not None else ""
+
+    names = []
+    for person in citation.iter():
+        if local(person) == "name":
+            parts = {local(e): " ".join((e.text or "").split()) for e in person}
+            initials = "".join(word[0] for word in re.split(r"[\s.-]+", parts.get("given-names", "")) if word)
+            names.append(f"{parts.get('surname', '')} {initials}".strip())
+        elif local(person) == "collab":
+            names.append(" ".join("".join(person.itertext()).split()))
+    title = text("article-title") or text("chapter-title")
+    if not names or not (title or text("source")):
+        return ""
+    authors = ", ".join(names) if len(names) <= 3 else ", ".join(names[:2]) + ", … et al."
+    out = authors + (f" ({text('year')})" if text("year") else "") + "."
+    if title:
+        out += f" “{title.rstrip('.')}.”"
+    source = text("source")
+    if source:
+        out += f" {source}" + (f" {text('volume')}" if text("volume") else "") + "."
+    ids = []
+    for pub in citation.iter():
+        if local(pub) == "pub-id" and pub.get("pub-id-type") in ("doi", "pmid", "pmcid", "arxiv"):
+            kind = {"doi": "doi", "pmid": "PMID", "pmcid": "PMCID", "arxiv": "arXiv"}[pub.get("pub-id-type")]
+            value = (pub.text or "").strip()
+            ids.append(value if kind == "PMCID" else f"{kind}:{value}")
+    uri = text("uri") or next((e.get("{http://www.w3.org/1999/xlink}href") for e in citation.iter() if local(e) == "ext-link"), "")
+    if uri and not ids:
+        ids.append(uri)
+    return out + (" " + " · ".join(ids) if ids else "")
 
 
 def _tex(source: str) -> str:

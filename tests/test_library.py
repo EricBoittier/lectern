@@ -134,7 +134,7 @@ async def test_preview_pane(app):
     async with app.run_test(size=(140, 30)) as pilot:
         pane = app.screen.query_one(PreviewPane)
         assert pane.has_class("visible")
-        await pilot.press(*"frankenstien")  # misspelt
+        await pilot.press("slash", *"frankenstien")  # misspelt
         await pilot.pause(0.6)
         assert [b.id for b in app.screen.query_one(BookList).books] == [84]
         assert "showing “frankenstein”" in app.screen.sub_title
@@ -149,12 +149,12 @@ async def test_preview_pane(app):
 
 async def test_half_typed_filter_is_harmless(app):
     async with app.run_test(size=(140, 30)) as pilot:
-        await pilot.press(*"date:20xx")
+        await pilot.press("slash", *"date:20xx")
         await pilot.pause(0.4)
         assert "is not a date" in app.screen.sub_title
 
 
 async def test_space_in_search_box_types_a_space(app):
     async with app.run_test(size=(140, 30)) as pilot:
-        await pilot.press("a", "space", "b")
+        await pilot.press("slash", "a", "space", "b")
         assert app.screen.query_one("#query", Input).value == "a b"

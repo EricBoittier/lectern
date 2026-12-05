@@ -366,7 +366,8 @@ class PlaygroundScreen(Screen):
         self.terminal.focus()
 
     def action_leave(self) -> None:
-        self.app.pop_screen()
+        leave = getattr(self.app, "leave_tab", None)  # to the tab shown before (see workspace)
+        leave(self) if leave else self.app.pop_screen()
 
     @on(TerminalPane.FocusTextRequested)
     def _to_output(self) -> None:

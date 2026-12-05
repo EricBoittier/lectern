@@ -191,3 +191,15 @@ async def test_marking_a_passage_again_changes_it(app):
         await pilot.pause(0.3)
         (item,) = app.annotations.list(84)
         assert item.colour == "green" and item.note == "x"
+
+
+async def test_dragging_copies_at_once(app):
+    async with app.run_test(size=(110, 30)) as pilot:
+        view = await open_reader(app, pilot)
+        x, y = view.content_region.x, view.content_region.y
+        await pilot.mouse_down(offset=(x + 7, y))
+        await pilot.hover(offset=(x + 13, y))
+        await pilot.mouse_up(offset=(x + 13, y))
+        await pilot.pause(0.1)
+        assert app.clipboard == "beta gamma."  # no y needed
+        assert view.selecting  # and the passage stays selected, to highlight or quote

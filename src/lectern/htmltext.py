@@ -11,7 +11,7 @@ import re
 from html.parser import HTMLParser
 from urllib.parse import unquote
 
-from lectern import mathml
+from lectern import mathml, tables
 
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
 SKIP_TAGS = {
@@ -20,8 +20,8 @@ SKIP_TAGS = {
 }
 SKIP_CLASSES = {
     "ambox", "catlinks", "hatnote", "infobox", "ltx_note_mark", "ltx_tag_note", "metadata", "mw-editsection", "mw-empty-elt",
-    "mw-references-wrap", "navbox", "navigation-not-searchable", "noprint", "reference",
-    "references", "reflist", "shortdescription", "sidebar", "sistersitebox", "thumb", "toc",
+    "mw-cite-backlink", "navbox", "navigation-not-searchable", "noprint",
+    "shortdescription", "sidebar", "sistersitebox", "thumb", "toc",
     "ws-noexport", "ws-pagenum", "pagenum",
 }
 BLOCKS = {
@@ -32,6 +32,24 @@ HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
 
 
 _SPAN = re.compile(r"\\\((.+?)\\\)", re.S)
+_LABEL = re.compile(
+    r"(?P<kind>Figure|Fig\.|Table|Tab\.|Algorithm|Listing|Scheme|Box|Chart|Plate)\s*(?P<number>(?:[A-Z]?\d+[\w.]*|[IVX]+)(?<!\.))?\s*[:.|]?\s+",
+)
+# Kinds of block: kept lines, prose, a table, a caption.
+KEPT, PROSE, TABLE, CAPTION = True, False, "table", "caption"
+
+
+def caption(content: str, kind: str = "Figure") -> str:
+    """A caption as ``[Figure 3] Text``: its label in brackets, then the text."""
+    content = " ".join(content.split())
+    match = _LABEL.match(content + " ")
+    if match:
+        label = match.group("kind")
+        label = {"Fig.": "Figure", "Tab.": "Table"}.get(label, label)
+        number = match.group("number")
+        rest = content[match.end():].strip() if match.end() <= len(content) else ""
+        return f"[{label} {number}] {rest}".rstrip() if number else f"[{label}] {rest}".rstrip()
+    return f"[{kind}] {content}".rstrip()
 
 
 class _Converter(HTMLParser):
@@ -51,10 +69,20 @@ class _Converter(HTMLParser):
         self.lists: list[list] = []  # [tag, counter]
         self.prefix = ""
         self.row: list[str] | None = None
+        self.cells: list[tuple[bool, int, int]] = []  # header?, colspan, rowspan of each cell of the row
+        self.table_rows: list[tuple[bool, list[tuple[str, int, int]]]] = []
+        self.tables = 0  # open tables; only the outermost one's rows are rows
+        self.caption: list[str] = []  # tags whose text is a caption
+        self.caption_kind = "Figure"
+        self._figure_class = ""
+        self.figures: list[int] = []  # where the blocks of each open figure start
+        self.reflists: list[list] = []  # [tag, numbered?, counter] of open lists of references
 
     # -- output ------------------------------------------------------------
 
     def flush(self, keep: bool = False) -> None:
+        if self.caption:
+            return  # a caption is one block, made at its end
         raw = re.sub("[\u00ad\u200b\u2060\ufeff]", "", "".join(self.buf))
         self.buf = []
         if self.pre:
@@ -109,14 +137,52 @@ class _Converter(HTMLParser):
             return
         if tag == "a" and attr.get("href"):
             self.links.append(attr["href"])
+        if tag == "table":
+            self.tables += 1
+            if self.tables == 1:
+                self.flush()
+                self.table_rows = []
+            return
+        if self.tables > 1:
+            if tag in ("td", "th", "tr", "br") or tag in BLOCKS or tag == "li":
+                self.buf.append(" ")
+            return
+        caption = tag in ("figcaption", "caption") or classes & {"thumbcaption", "ltx_caption"}
+        if caption and not self.caption and self.row is None:
+            self.flush()
+            self.caption_kind = "Table" if tag == "caption" or "ltx_table" in self._figure_class else "Figure"
+            self.caption.append(tag)
+            return
+        if self.caption:
+            if tag not in VOID:
+                self.caption.append(tag)
+            if tag == "br" or tag in BLOCKS:
+                self.buf.append(" ")
+            return
+        if tag == "figure":
+            self.flush()
+            self.figures.append(len(self.blocks))
+            self._figure_class = " ".join(classes)
+        if tag in ("ol", "ul") and classes & {"references", "ltx_biblist"}:
+            self.flush()
+            self.reflists.append([tag, "references" in classes, 0])
+            return
+        if tag == "li" and self.reflists and not self.lists:
+            self.flush()
+            self.reflists[-1][2] += 1
+            if self.reflists[-1][1]:
+                self.buf.append(f"[{self.reflists[-1][2]}] ")
+            return
         if tag == "br":
             self.buf.append(" " if self.row is not None else "\n")
         elif self.row is not None and tag in ("td", "th"):
             self.row.append("")
             self._cell()
+            self.cells.append((tag == "th", _span(attr.get("colspan")), _span(attr.get("rowspan"))))
         elif tag == "tr":
             self.flush()
             self.row = []
+            self.cells = []
             self.row_equation = "ltx_equation" in classes or "ltx_eqn_row" in classes
         elif self.row is not None:
             if tag in BLOCKS or tag == "li":
@@ -150,7 +216,6 @@ class _Converter(HTMLParser):
         self.row.append("")
         self._cell()
         cells = [cell for cell in self.row if cell]
-        self.row = None
         if cells and self.row_equation:
             # the parts of one formula, and perhaps its number
             formula = " ".join(part for cell in cells for part in _SPAN.findall(cell))
@@ -158,11 +223,26 @@ class _Converter(HTMLParser):
             if formula:
                 formula = formula.replace("\\displaystyle", "").strip()
                 self.blocks.append((False, f"\\[{formula}" + (f"\\qquad{number}" if number else "") + "\\]"))
+                self.row = None
                 return
+        texts = [" ".join(cell.split()) for cell in self.row[:-1]] if self.row is not None else []
+        self.row = None
         if cells:
-            line = " | ".join(cells)
-            # A lone cell is usually layout, not data.
-            self.blocks.append((False, line) if len(cells) == 1 else (True, "  " + line))
+            spans = self.cells + [(False, 1, 1)] * (len(texts) - len(self.cells))
+            head = all(spans[i][0] for i, text in enumerate(texts) if text) and any(s[0] for s in spans)
+            self.table_rows.append((head, [(text, spans[i][1], spans[i][2]) for i, text in enumerate(texts)]))
+
+    def _end_table(self) -> None:
+        rows, self.table_rows = self.table_rows, []
+        if not rows:
+            return
+        if all(sum(bool(text) for text, _, _ in cells) <= 1 for _, cells in rows):
+            for _, cells in rows:  # a lone cell is usually layout, not data
+                text = " ".join(text for text, _, _ in cells if text)
+                if text:
+                    self.blocks.append((PROSE, text))
+            return
+        self.blocks.append((TABLE, tables.encode(tables.grid(rows))))
 
     def handle_endtag(self, tag: str) -> None:
         if self.skip:
@@ -190,7 +270,40 @@ class _Converter(HTMLParser):
                 else:
                     self.buf.append(f"\\({tex}\\)")
             return
-        if tag in ("tr", "table") and self.row is not None:
+        if tag == "table" and self.tables:
+            self.tables -= 1
+            if self.tables == 0:
+                if self.row is not None:
+                    self._end_row()
+                self._end_table()
+            return
+        if self.tables > 1:
+            return
+        if self.caption:
+            if tag in self.caption:
+                while self.caption.pop() != tag:
+                    pass
+            if not self.caption:
+                content = " ".join("".join(self.buf).split())
+                self.buf = []
+                if content:
+                    self.blocks.append((CAPTION, caption(content, self.caption_kind)))
+            return
+        if tag == "figure" and self.figures:
+            self.flush()
+            start = self.figures.pop()
+            mine = self.blocks[start:]
+            # captions above what they describe
+            self.blocks[start:] = [b for b in mine if b[0] == CAPTION] + [b for b in mine if b[0] != CAPTION]
+            return
+        if tag in ("ol", "ul") and self.reflists and self.reflists[-1][0] == tag and not self.lists:
+            self.flush()
+            self.reflists.pop()
+            return
+        if tag == "li" and self.reflists and not self.lists:
+            self.flush()
+            return
+        if tag == "tr" and self.row is not None:
             self._end_row()
         elif self.row is not None:
             if tag in BLOCKS or tag == "li":
@@ -225,15 +338,24 @@ class _Converter(HTMLParser):
         self.close()
         if self.row is not None:
             self._end_row()
+        if self.table_rows:
+            self._end_table()
         self.flush()
         out = ""
         previous_kept = False
         for kept, block in self.blocks:
             if out:
-                out += "\n" if kept and previous_kept else "\n\n"
+                out += "\n" if kept is True and previous_kept is True else "\n\n"
             out += block
             previous_kept = kept
         return out + "\n" if out else ""
+
+
+def _span(value: str | None) -> int:
+    try:
+        return max(1, int((value or "1").strip()))
+    except ValueError:
+        return 1
 
 
 def _clean_math(tex: str) -> str:

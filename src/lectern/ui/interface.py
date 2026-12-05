@@ -22,9 +22,13 @@ class Interface:
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         from lectern.picker import PickerScreen
+        from lectern.terminal import TerminalPane
 
         # Pickers use ctrl+p to move up, as in Telescope.
         if action == "command_palette" and isinstance(self.screen, PickerScreen):  # type: ignore[attr-defined]
+            return False
+        # In an editor or a chat, ctrl+p and F1 are the program's (the app passes it every key anyway).
+        if action in ("command_palette", "keys") and isinstance(self.focused, TerminalPane):  # type: ignore[attr-defined]
             return False
         return super().check_action(action, parameters)  # type: ignore[misc]
 
@@ -58,19 +62,20 @@ class Interface:
             self.pop_screen()  # type: ignore[attr-defined]
 
     def action_source(self, source: str) -> None:
-        """The lists, on a source's tab."""
+        """The lists, on a tab: a category, or a source (its category's tab, if it has one)."""
+        from lectern.ui import tabs
+
         main = self._main()
         if main is None:
             return
-        if source not in self.visible_tabs():  # type: ignore[attr-defined]
-            from lectern import sources
-
-            self.notify(f"The {sources.NAMES.get(source, source)} tab is hidden; show it in Settings › Tabs (,)")  # type: ignore[attr-defined]
+        tab = tabs.tab_for(source, self.visible_tabs())  # type: ignore[attr-defined]
+        if tab is None:
+            self.notify(f"The {tabs.name(source)} tab is hidden; show it in Settings › Tabs (,)")  # type: ignore[attr-defined]
             return
         self.action_home()
         from textual.widgets import Tabs
 
-        main.query_one("#sources", Tabs).active = source
+        main.query_one("#sources", Tabs).active = tab
 
     def action_tab_number(self, number: int) -> None:
         """The lists' n-th source tab, counted from 1."""

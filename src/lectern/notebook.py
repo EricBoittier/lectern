@@ -36,7 +36,7 @@ _ENTRY = re.compile(r"^% lectern-id: (-?\d+)\n@\w+\{([^,\s]+),", re.M)
 _KEY = re.compile(r"^@\w+\{([^,\s]+),", re.M)
 INDEX_BEGIN = "%% lectern:notes (this list is rewritten; write above or below it) %%"
 INDEX_END = "%% lectern:notes-end %%"
-_INDEX = re.compile(r"^%% lectern:notes\b[^\n]*%%[ \t]*\n.*?^%% lectern:notes-end %%[ \t]*$", re.S | re.M)
+_INDEX = re.compile(r"^[ \t]*%% lectern:notes\b[^\n]*%%[ \t]*\n.*?^[ \t]*%% lectern:notes-end %%[ \t]*$", re.S | re.M)
 
 
 def folder_name(store: Notes) -> str:

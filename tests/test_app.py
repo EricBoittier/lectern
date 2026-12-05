@@ -41,7 +41,7 @@ def app(catalog, tmp_path, monkeypatch):
 async def test_search_lists_results(app):
     async with app.run_test(size=(100, 30)) as pilot:
         assert isinstance(app.screen, MainScreen)
-        await pilot.press(*"frank")
+        await pilot.press("slash", *"frank")
         await pilot.pause(0.3)
         results = app.screen.query_one(BookList)
         assert [b.id for b in results.books] == [84]
@@ -50,7 +50,7 @@ async def test_search_lists_results(app):
 
 async def test_open_reader_search_and_shelf(app):
     async with app.run_test(size=(100, 30)) as pilot:
-        await pilot.press(*"frank")
+        await pilot.press("slash", *"frank")
         await pilot.pause(0.3)
         await pilot.press("enter")  # focus results
         await pilot.press("enter")  # open reader
@@ -113,10 +113,10 @@ async def test_online_source_search_read_and_shelve(app, monkeypatch):
         app.screen.query_one("#query").focus()
         await pilot.press(*"turtle")
         await pilot.pause(0.3)
-        assert app.screen.source == "wikipedia" and queries == []  # waits for enter
+        assert app.screen.source == "reference" and queries == []  # waits for enter
         await pilot.press("enter")
         await pilot.pause(0.3)
-        assert queries == [("wikipedia", "turtle", "en")]
+        assert sorted(queries) == [("docs", "turtle", "en"), ("wikipedia", "turtle", "en")]  # the Reference tab: both at once
         await pilot.press("enter")
         await pilot.pause(0.5)
         assert app.screen.query_one(BookView).paras == ["Turtle", "Turtles are reptiles."]
@@ -131,7 +131,7 @@ async def test_failed_load_returns_to_the_list(app, monkeypatch):
 
     monkeypatch.setattr(sources, "fetch", fetch)
     async with app.run_test(size=(100, 30)) as pilot:
-        await pilot.press(*"quijote")
+        await pilot.press("slash", *"quijote")
         await pilot.pause(0.3)
         await pilot.press("enter", "enter")
         await pilot.pause(0.5)
@@ -147,7 +147,7 @@ async def test_failed_load_after_leaving_keeps_the_screen(app, monkeypatch):
 
     monkeypatch.setattr(sources, "fetch", fetch)
     async with app.run_test(size=(100, 30)) as pilot:
-        await pilot.press(*"quijote")
+        await pilot.press("slash", *"quijote")
         await pilot.pause(0.3)
         await pilot.press("enter", "enter")
         await pilot.pause(0.2)
@@ -201,7 +201,7 @@ async def test_failed_reload_keeps_the_text(app, monkeypatch):
 
     monkeypatch.setattr(sources, "fetch", fetch)
     async with app.run_test(size=(100, 30)) as pilot:
-        await pilot.press(*"frank")
+        await pilot.press("slash", *"frank")
         await pilot.pause(0.3)
         await pilot.press("enter", "enter")
         await pilot.pause(0.4)
@@ -219,7 +219,7 @@ async def test_subscribe_and_list_feed(app, monkeypatch):
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.press("down", "T")
         await pilot.pause(0.2)
-        while app.screen.source != "feeds":
+        while app.screen.source != "news":
             await pilot.press("t")
             await pilot.pause(0.1)
         await pilot.press("f", "a")
@@ -235,7 +235,7 @@ async def test_subscribe_and_list_feed(app, monkeypatch):
 async def test_list_keys_work(app):
     """a and i come from the base class of the list screens."""
     async with app.run_test(size=(100, 30)) as pilot:
-        await pilot.press(*"frank")
+        await pilot.press("slash", *"frank")
         await pilot.pause(0.3)
         await pilot.press("enter", "a")
         await pilot.pause(0.2)
@@ -344,5 +344,5 @@ async def test_space_o_w_goes_to_web_search(app):
         await pilot.pause()
         app.action_web_search()
         await pilot.pause(0.2)
-        assert app.screen.source == "websearch"
+        assert app.screen.source == "web"  # the Web category: web search and the browser
         assert app.screen.query_one("#query").has_focus

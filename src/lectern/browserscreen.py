@@ -81,7 +81,10 @@ class BrowserActions:
 
     def _typed_query(self) -> str:
         try:
-            return self.screen.query_one("#query", Input).value.strip()  # type: ignore[attr-defined]
+            from lectern.ui import tabs
+
+            typed = self.screen.query_one("#query", Input).value  # type: ignore[attr-defined]
+            return tabs.narrow(typed, self.screen.members)[1].strip()  # type: ignore[attr-defined]  # without in:hn
         except Exception:  # noqa: BLE001 - not the search screen
             return ""
 

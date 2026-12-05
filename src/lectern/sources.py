@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import httpx
 
-from lectern import activity, browsers, docs, documents, feeds, github, gutenberg, holdings, htmltext, huggingface, mail, net, news, papers, remote, websearch
+from lectern import activity, browsers, docs, documents, feeds, github, gutenberg, holdings, htmltext, huggingface, mail, net, news, newsdesk, papers, remote, websearch
 from lectern import query as queries
 from lectern.catalog import Book
 from lectern.net import BookNotAvailable, Progress
@@ -41,7 +41,7 @@ BROWSER = browsers.SOURCE
 # The sources that can be searched, in the order of the tabs.
 SEARCHABLE = {
     GUTENBERG: "Gutenberg", **WIKIS, ARCHIVE: "Internet Archive",
-    "arxiv": "arXiv", "epmc": "Europe PMC", "hn": "Hacker News", "github": "GitHub",
+    "arxiv": "arXiv", "epmc": "Europe PMC", "hn": "Hacker News", **newsdesk.NAMES, "github": "GitHub",
     "hf": "Hugging Face", FEEDS: "Feeds", MAIL: "Mail", "docs": "Docs", LIBRARY: holdings.NAME,
     WEBSEARCH: websearch.NAME, BROWSER: browsers.NAME,
 }
@@ -61,9 +61,10 @@ SUPPORTED = {
     LIBRARY: ("dates", "lang", "sort", "fields", "exclusion"),
     WEBSEARCH: ("exclusion",),
     BROWSER: ("dates", "sort", "fields", "exclusion"),
+    **newsdesk.SUPPORTED,
 }
 # Sources that have something to show without a query.
-ALWAYS_LISTED = {GUTENBERG, "hn", "github", "hf", FEEDS, "docs", MAIL, LIBRARY, BROWSER}
+ALWAYS_LISTED = {GUTENBERG, "hn", "github", "hf", FEEDS, "docs", MAIL, LIBRARY, BROWSER, *newsdesk.NAMES}
 # Sources whose long works are split into subpages (Dracula/Chapter 1, ...).
 SPLIT_WORKS = {"wikisource", "wikibooks"}
 
@@ -112,6 +113,9 @@ def search(
     if source == "docs":
         with net.client() as http:
             return docs.search(http, query, tick, warn)
+    if newsdesk.handles(source):
+        with net.client() as http:
+            return newsdesk.search(http, source, query, tick, warn)
     with net.client() as http:
         if source in WIKIS:
             return _search_wiki(http, source, query, language, tick)
@@ -264,6 +268,8 @@ def fetch(book: Book, dest: Path, progress: Progress | None = None) -> Path:
             content = huggingface.fetch_text(http, book.key, tick)
         elif book.source == "docs":
             content = docs.fetch_text(http, book.key, tick, progress)
+        elif newsdesk.handles(book.source):
+            content = newsdesk.fetch_text(http, book.source, book.key, progress, tick)
         elif book.source == WEB:
             content = _web_text(http, book, progress, tick)
         else:
@@ -289,7 +295,7 @@ def _wiki_page(http: httpx.Client, api: str, title: str, tick: Tick = no_tick) -
             raise BookNotAvailable(title)
         raise RuntimeError(error.get("info", "could not load the page"))
     page = data["parse"]
-    content, links = htmltext.convert(page["text"])
+    content, links = htmltext.convert(page["text"], figures=True)
     return page["title"], content, links
 
 
@@ -434,6 +440,9 @@ def recognise(value: str) -> tuple[str, str] | None:
         return ("github", key) if key else None
     if host in ("huggingface.co", "hf.co"):
         return huggingface.recognise(path)
+    social = newsdesk.recognise(host, path)
+    if social:
+        return social
     if host == "news.ycombinator.com":
         identifier = parse_qs(parts.query).get("id", [""])[0]
         return ("hn", identifier) if identifier.isdecimal() else None
@@ -471,6 +480,8 @@ def open_location(value: str, dest_for: Callable[[int], Path], progress: Progres
             return make_book(source, key, key.partition(":")[2])
         if source == "docs":
             return docs.book_for(key)
+        if newsdesk.handles(source):
+            return newsdesk.book_for(source, key)
         with net.client() as http:
             if source == "doi":
                 found = papers.lookup_doi(http, key, tick)

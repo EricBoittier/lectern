@@ -28,25 +28,24 @@ def shown(app) -> list[str]:
 
 
 def test_default_tabs_and_the_hidden_ones(monkeypatch):
-    monkeypatch.setattr(tabs, "DEFAULT_ORDER", ("library", "arxiv", "hf", "github", "docs", "wikipedia", "feeds", "hn", "mail"))
-    monkeypatch.setattr(tabs, "DEFAULT_HIDDEN", ("gutenberg", "wikisource", "wikibooks", "archive", "epmc"))
+    monkeypatch.setattr(tabs, "DEFAULT_ORDER", ("library", "papers", "code", "news", "reference", "web", "mail"))
+    monkeypatch.setattr(tabs, "DEFAULT_HIDDEN", ("gutenberg", "wikisource", "wikibooks", "archive"))
     meta: dict[str, str] = {}
 
     def get(key, default=""):
         return meta.get(key, default)
 
-    assert tabs.visible(get, has_mail=False)[:8] == ["library", "arxiv", "hf", "github", "docs", "wikipedia", "feeds", "hn"]
-    assert set(tabs.visible(get, has_mail=False)[8:]) == set(sources.SEARCHABLE) - set(tabs.DEFAULT_ORDER) - set(tabs.DEFAULT_HIDDEN)
-    assert tabs.label("wikipedia") == "Wiki"
+    assert tabs.visible(get, has_mail=False)[:6] == ["library", "papers", "code", "news", "reference", "web"]
+    assert tabs.label("reference") == "📖 Reference" and tabs.name("wikipedia") == "Wiki"
     assert "mail" in tabs.visible(get, has_mail=True)
-    hidden = [source for source, on in tabs.layout(get) if not on]
-    assert set(hidden) == {"gutenberg", "wikisource", "wikibooks", "archive", "epmc"}
-    assert {source for source, _ in tabs.layout(get)} == set(sources.SEARCHABLE)
+    hidden = [tab for tab, on in tabs.layout(get) if not on]
+    assert set(hidden) == {"gutenberg", "wikisource", "wikibooks", "archive"}
+    assert {source for tab, _ in tabs.layout(get) for source in tabs.members(tab)} == set(sources.SEARCHABLE)
     assert tabs.start_tab(get, tabs.visible(get, False)) == "library"  # Gutenberg is not first
     tabs.save_layout(meta.__setitem__, [("archive", True), ("library", False)])
-    assert tabs.visible(get, False)[:2] == ["archive", "arxiv"] and "library" not in tabs.visible(get, False)
-    meta[tabs.LAST_KEY] = "hn"
-    assert tabs.start_tab(get, tabs.visible(get, False)) == "hn"
+    assert tabs.visible(get, False)[:2] == ["archive", "papers"] and "library" not in tabs.visible(get, False)
+    meta[tabs.LAST_KEY] = "hn"  # a source: its category
+    assert tabs.start_tab(get, tabs.visible(get, False)) == "news"
     assert tabs.SHORT["mail"] == "Mail" and tabs.SHORT["library"] == "Library"
 
 
@@ -143,7 +142,7 @@ async def test_comma_always_opens_the_one_settings_screen(app):
         settings = app.screen
         assert isinstance(settings, SettingsScreen)
         names = [o.id for o in settings.query_one("#sections")._options]
-        assert names == ["notes", "library", "tabs", "arxiv", "mail", "playground", "language"]
+        assert names == ["notes", "library", "tabs", "symbols", "arxiv", "mail", "playground", "language", "news"]
         field = settings.query_one("#arxiv-categories", Input)
         field.value = "cs.LG q-bio.NC"
         field.focus()
@@ -246,7 +245,7 @@ async def test_wiki_tab_reads_gutenberg_and_wikipedia(app, monkeypatch):
     async with app.run_test(size=(120, 32)) as pilot:
         app.action_source("wikipedia")
         await pilot.pause(0.2)
-        assert app.screen.query_one("#sources").query_one("#wikipedia").label_text.endswith("Wiki")
+        assert app.screen.query_one("#sources").query_one("#reference").label_text.endswith("Reference")  # Wiki + Docs
         box = app.screen.query_one("#query", Input)
         box.focus()
         await pilot.press(*"frank")
@@ -256,18 +255,21 @@ async def test_wiki_tab_reads_gutenberg_and_wikipedia(app, monkeypatch):
         assert app.screen.sub_title.startswith("Gutenberg")
         await pilot.press("enter")
         await pilot.pause(0.4)
-        assert [b.id for b in results.books] == [84, turtle.id] and asked[-1][0] == "wikipedia"
-        assert "from Gutenberg" in app.screen.sub_title
+        assert [b.id for b in results.books] == [84, turtle.id] and {a[0] for a in asked} == {"wikipedia", "docs"}
+        assert "📗 1 Gutenberg" in app.screen.sub_title
+        asked.clear()
         box.value = "kind:wiki frank"
         box.focus()
         await pilot.press("enter")
         await pilot.pause(0.4)
-        assert [b.id for b in results.books] == [turtle.id] and asked[-1][2] == ""  # the kind is the tab's, not Wikipedia's
+        assert [b.id for b in results.books] == [turtle.id] and asked == [("wikipedia", "frank", "")]  # the kind is the tab's
         box.value = "kind:gutenberg frank"
         box.focus()
         await pilot.press("enter")
         await pilot.pause(0.4)
         assert [b.id for b in results.books] == [84]
+        box.value = ""  # kind:gutenberg would keep random texts to Gutenberg too
+        await pilot.pause(0.3)
         results.focus()
         await pilot.press("ctrl+r")
         await pilot.pause(0.4)

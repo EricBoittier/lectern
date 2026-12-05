@@ -16,7 +16,7 @@ from textual.scroll_view import ScrollView
 from textual.strip import Strip
 from textual.timer import Timer
 
-from lectern import text
+from lectern import bibliography, tables, text
 from lectern import aids as reading
 from lectern.aids import Aids, reading_time
 from lectern.annotations import COLOURS, Annotation, Position, span_text
@@ -94,9 +94,22 @@ class BookView(ScrollView):
             self.quote = quote
             self.colour = colour
 
+    class ReferenceAction(Message):
+        """The user wants to open, cite or send to Zotero the reference of an entry paragraph."""
+
+        def __init__(self, paragraph: int, action: str) -> None:
+            super().__init__()
+            self.paragraph = paragraph
+            self.action = action  # "open", "bibtex" or "zotero"
+
     def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
         self.paras: list[str] = []
+        self._tables: dict[int, tables.Table] = {}  # table paragraphs
+        self._table_rows: dict[int, tables.Line] = {}  # drawn lines of tables, by line
+        self.kinds: dict[int, str] = {}  # captions and entries of the references
+        self._jumps: list[Position] = []  # where citations were followed from
+        self._g = False  # g typed while selecting: d follows
         self.lines: list[tuple[int, str]] = []
         self.starts: list[int] = []  # offset of each line's text in its paragraph
         self.needle = ""
@@ -306,6 +319,9 @@ class BookView(ScrollView):
     def set_paragraphs(self, paras: list[str], top_paragraph: int = 0, styler: Styler | None = None) -> None:
         self.paras = paras
         self.styler = styler
+        self._tables = {} if styler else {i: t for i, p in enumerate(paras) if p.startswith("  ") and (t := tables.parse(p))}
+        self.kinds = {} if styler else bibliography.kinds(paras)
+        self._jumps = []
         self.cursor = self.anchor = self._mouse_from = self.flash = None
         self._targets = {}
         self._words_before = None
@@ -351,9 +367,11 @@ class BookView(ScrollView):
         breaks = None
         if self.settings.hyphens and not self.styler and self.aids:
             breaks = reading.hyphenation(self.aids.language)
-        self.lines = self._spaced(text.wrap(self.paras, width, breaks))
+        entries = {i for i, kind in self.kinds.items() if kind == "entry"}
+        self.lines = self._spaced(text.wrap(self.paras, width, breaks, entries))
         self._place_pictures(width)
         self.starts = text.line_starts(self.paras, self.lines)
+        self._table_starts()
         self._keys = [(para, start) for (para, _), start in zip(self.lines, self.starts)]
         self._mark_lines()
         self._update_virtual()
@@ -376,7 +394,10 @@ class BookView(ScrollView):
                 para, line = self.lines[y]
                 if para != current:
                     current, later = para, False
-                    prose = "\n" not in self.paras[para] and para not in self.pictures and para not in self.formula_paras
+                    prose = (
+                        "\n" not in self.paras[para] and para not in self.pictures and para not in self.formula_paras
+                        and self.kinds.get(para) != "entry"
+                    )
                 if not line.strip():
                     continue
                 if later and prose:
@@ -510,7 +531,8 @@ class BookView(ScrollView):
     def _place_pictures(self, width: int) -> None:
         """Put the rows of a picture in place of a formula's text."""
         self._picture_rows = {}
-        if not self.pictures:
+        self._table_rows = {}
+        if not self.pictures and not self._tables:
             return
         lines: list[tuple[int, str]] = []
         index = 0
@@ -520,7 +542,16 @@ class BookView(ScrollView):
             while end < len(self.lines) and self.lines[end][0] == para:
                 end += 1
             picture = self.pictures.get(para)
-            if picture is None:
+            table = self._tables.get(para)
+            if table is not None and picture is None:
+                blanks = 0
+                while end - blanks - 1 > index and not self.lines[end - blanks - 1][1].strip():
+                    blanks += 1
+                for row in tables.layout(table, width):
+                    self._table_rows[len(lines)] = row
+                    lines.append((para, row.text))
+                lines += self.lines[end - blanks : end]
+            elif picture is None:
                 lines += self.lines[index:end]
             else:
                 fitted = picture.fit(width - 4)
@@ -531,6 +562,20 @@ class BookView(ScrollView):
             index = end
         self.lines = lines
         self.resend_pictures()
+
+    def _table_starts(self) -> None:
+        """Lines of a table start at the first offset of their own text: kept in order for bisecting."""
+        if not self._table_rows:
+            return
+        previous = {}
+        for y in range(len(self.lines)):
+            para = self.lines[y][0]
+            if para not in self._tables:
+                continue
+            row = self._table_rows.get(y)
+            last = previous.get(para, 0)
+            start = row.first if row is not None and row.first >= last else last
+            self.starts[y] = previous[para] = start
 
     def resend_pictures(self) -> None:
         placed = [picture for picture, row in self._picture_rows.values() if row == 0]
@@ -602,17 +647,41 @@ class BookView(ScrollView):
 
     def _line_of(self, position: Position) -> int:
         """The index of the line that shows a position."""
+        if position[0] in self._tables and self._table_rows:
+            found = self._table_place(position)
+            if found:
+                return found[0]
         keys = self._keys if len(self._keys) == len(self.lines) else [(para, start) for (para, _), start in zip(self.lines, self.starts)]
         y = max(0, bisect_right(keys, position) - 1)
         while y > 0 and not self.lines[y][1].strip() and self.lines[y - 1][0] == self.lines[y][0]:
             y -= 1  # not the blank line after a paragraph
         return y
 
+    def _table_place(self, position: Position) -> tuple[int, int] | None:
+        """The line and column where a table shows a position."""
+        para, offset = position
+        y = bisect_left(self.lines, para, key=lambda line: line[0])
+        best = None
+        while y < len(self.lines) and self.lines[y][0] == para:
+            row = self._table_rows.get(y)
+            if row is not None:
+                x = row.x_of(offset)
+                if x is not None and row.offsets[x] == offset:
+                    return y, x
+                if x is not None and best is None or (row.first >= 0 and row.first <= offset):
+                    best = (y, x or tables.INDENT)
+            y += 1
+        return best
+
     def _position_at(self, y: int, column: int) -> Position | None:
         """The position shown at a terminal column of line ``y``."""
         if not 0 <= y < len(self.lines):
             return None
         para, line = self.lines[y]
+        row = self._table_rows.get(y)
+        if row is not None:
+            offset = row.offset_at(column)
+            return para, self.starts[y] if offset is None else offset
         gaps = self._gaps(y)
         index, cells = 0, 0
         for index, char in enumerate(line):
@@ -656,6 +725,11 @@ class BookView(ScrollView):
         index = y - int(self.scroll_offset.y)
         column, row = divmod(index, self.rows)
         line = self.lines[y][1]
+        if y in self._table_rows:
+            found = self._table_place(position)
+            x = cell_len(line[: found[1]]) if found else 0
+            region = self.content_region
+            return region.x + self._x0 + column * (self._colw + GUTTER) + x, region.y + row
         at = max(0, position[1] - self.starts[y]) + len(line) - len(line.lstrip())
         gaps = self._gaps(y)
         x = cell_len(line[:at]) + sum(extra for place, extra in gaps.items() if place <= at)
@@ -760,6 +834,8 @@ class BookView(ScrollView):
         self.post_message(self.SelectionChanged())
 
     def _words(self, para: int) -> list[tuple[int, int]]:
+        if para in self._tables:
+            return tables.words(self.paras[para])
         return [match.span() for match in re.finditer(r"\S+", self.paras[para])]
 
     def _word_start(self, position: Position) -> Position:
@@ -770,12 +846,18 @@ class BookView(ScrollView):
 
     def _word_end(self, position: Position) -> int:
         para, offset = position
+        if para in self._tables:
+            return next((end for start, end in tables.words(self.paras[para]) if start <= offset < end), offset)
         match = re.compile(r"\S*").match(self.paras[para], offset)
         return match.end() if match else offset
 
     def _sentence(self, position: Position) -> tuple[Position, Position]:
         para, offset = position
         content = self.paras[para]
+        if para in self._tables:
+            cell = tables.cell_at(self._tables[para], offset)
+            if cell:
+                return (para, cell[0]), (para, cell[1])
         ends = [match.end() for match in _SENTENCE_END.finditer(content)] + [len(content)]
         index = bisect_right(ends, offset)
         start = ends[index - 1] if index else 0
@@ -804,11 +886,20 @@ class BookView(ScrollView):
         assert self.cursor is not None
         y = self._line_of(self.cursor)
         column = self.cursor[1] - self.starts[y]
+        place = self._table_place(self.cursor) if self.cursor[0] in self._tables and self._table_rows else None
+        x = place[1] if place else None  # in a table: keep the column
         y += step
         while 0 <= y < len(self.lines) and not self.lines[y][1].strip():
             y += step
         if 0 <= y < len(self.lines):
             para, line = self.lines[y]
+            if y in self._table_rows or x is not None:
+                indent = len(line) - len(line.lstrip())
+                x = x if x is not None else indent + column
+                found = self._position_at(y, x) if y in self._table_rows else (para, self.starts[y] + max(0, x - indent))
+                if found:
+                    self._set_cursor(found)
+                return
             self._set_cursor((para, self.starts[y] + min(column, max(len(line.strip()) - 1, 0))))
 
     def _move_paragraph(self, step: int) -> None:
@@ -865,8 +956,11 @@ class BookView(ScrollView):
             hay = fold(line)
             indent = len(line) - len(line.lstrip())
             at = hay.find(needle)
+            row = self._table_rows.get(y)
             while at >= 0:
-                found.append((para, self.starts[y] + at - indent))
+                offset = row.offset_at(at) if row is not None else self.starts[y] + at - indent
+                if offset is not None:
+                    found.append((para, offset))
                 at = hay.find(needle, at + 1)
         return dict(zip("asdfghjklqwertyuiopzxcvbnmASDFGHJKLQWERTYUIOPZXCVBNM", found))
 
@@ -894,6 +988,8 @@ class BookView(ScrollView):
             return
         assert self.cursor is not None
         key = event.key
+        typed_g, self._g = self._g, False
+        self._g = typed_g and key == "d"
         if key in ("escape", "q"):
             self.stop_selecting()
         elif key == "s":
@@ -936,10 +1032,43 @@ class BookView(ScrollView):
             self._mark("chat")
         elif key == "K":
             self.post_message(self.LookUp(self.selected_word()))
+        elif key == "f" or (key == "d" and self._g):
+            self.follow_citation()
+        elif key == "z" and self.kinds.get(self.cursor[0]) == "entry":
+            self.post_message(self.ReferenceAction(self.cursor[0], "zotero"))
+        elif key == "B" and self.kinds.get(self.cursor[0]) == "entry":
+            self.post_message(self.ReferenceAction(self.cursor[0], "bibtex"))
+        elif key == "b" and self._jumps:
+            self._set_cursor(self._jumps.pop())
+        elif key == "g":
+            self._g = True
+            event.stop()
+            event.prevent_default()
+            return
         elif key in ("tab", "shift+tab", "A") or key.startswith("ctrl+"):
             return  # A: the screen reads aloud from the selection
         event.stop()
         event.prevent_default()
+
+    def follow_citation(self) -> bool:
+        """At a citation marker: go to its entry. At an entry: ask for its reference to be opened."""
+        if self.cursor is None:
+            return False
+        para, offset = self.cursor
+        self._g = False
+        if self.kinds.get(para) == "entry":
+            self.post_message(self.ReferenceAction(para, "open"))
+            return True
+        label = bibliography.marker_at(self.paras[para], offset)
+        target = bibliography.find_entry(self.paras, self.kinds, label, para) if label else None
+        if target is None:
+            self.app.bell()
+            return False
+        self._jumps.append(self.cursor)
+        self._set_cursor((target, 0), scroll=False)
+        self.centre((target, 0))
+        self.refresh()
+        return True
 
     def selected_word(self) -> str:
         """The selected passage, or the word at the cursor."""
@@ -961,9 +1090,9 @@ class BookView(ScrollView):
         para, offset = self._word_start(position)
         out: list[tuple[Position, str]] = []
         while para < len(self.paras) and len(out) < limit:
-            for match in re.finditer(r"\S+", self.paras[para]):
-                if match.start() >= offset:
-                    out.append(((para, match.start()), match.group(0)))
+            for start, end in self._words(para):
+                if start >= offset:
+                    out.append(((para, start), self.paras[para][start:end]))
             para, offset = para + 1, 0
         return out[:limit]
 
@@ -1005,6 +1134,11 @@ class BookView(ScrollView):
         if self._mouse_from is not None:
             self.release_mouse()
             self._mouse_from = None
+            if self._dragged and self.selection:  # copied at once, as in terminal assistants; the selection stays
+                copied = span_text(self.paras, *self.selection)
+                if copied.strip():
+                    self.app.copy_to_clipboard(copied)
+                    self.notify(f"📋 copied {len(copied):,} characters", timeout=1.5)
             if not self._dragged and self.selecting:  # a plain click cancels
                 self.stop_selecting()
             elif not self._dragged and self.ruler is not None:  # a click moves the ruler
@@ -1067,6 +1201,28 @@ class BookView(ScrollView):
             out.append(Segment("-", base if labelled else segments[-1].style))
         return [segment for segment in out if segment.text]
 
+    def _faint(self) -> Style:
+        return self.aids.faint if self.aids else Style(dim=True)
+
+    def _apparatus(self, name: str) -> Style:
+        """Styles of captions, citation markers and entries of references."""
+        faint = self._faint()
+        return {
+            "caption": faint + Style(italic=True), "label": Style(bold=True, italic=False),
+            "number": faint + Style(bold=True), "title": Style(italic=True), "id": faint, "marker": faint,
+        }.get(name, Style())
+
+    def _table_layers(self, row: tables.Line, length: int) -> list[tuple[int, int, Style]]:
+        layers: list[tuple[int, int, Style]] = []
+        if row.style == "head" or row.style == "title":
+            layers.append((0, length, Style(bold=True)))
+        elif row.style == "rule":
+            layers.append((0, length, self._faint()))
+        elif row.style == "alt" and self.aids:
+            layers.append((tables.INDENT, length, self.aids.zebra))
+        layers += [(a, b, self._faint()) for a, b in row.labels]
+        return layers
+
     def _picture_strip(self, index: int, base: Style) -> Strip:
         picture, row = self._picture_rows[index]
         para = self.lines[index][0]
@@ -1110,13 +1266,28 @@ class BookView(ScrollView):
         para, line = self.lines[index]
         indent = len(line) - len(line.lstrip())
         shift = indent - self.starts[index]  # paragraph offset -> index in the line
+        row = self._table_rows.get(index)
+
+        def place(start: int, end: int) -> list[tuple[int, int]]:
+            """Where paragraph offsets ``start`` to ``end`` are on the line."""
+            return row.ranges(start, end) if row is not None else [(start + shift, end + shift)]
+
+        layers: list[tuple[int, int, Style]] = []
+        kind = self.kinds.get(para)
         if self.styler:
             base_spans = self.styler.spans(para)
-        elif self.aids and para not in self.pictures:
+        elif self.aids and para not in self.pictures and row is None and kind != "entry":
             base_spans = self.aids.spans(self.paras[para])
         else:
             base_spans = []
-        layers: list[tuple[int, int, Style]] = [(start + shift, end + shift, style) for start, end, style in base_spans]
+        if not self.styler and row is None:
+            layers += [
+                (a + shift, b + shift, self._apparatus(name))
+                for a, b, name in bibliography.spans(self.paras[para], kind)
+            ]
+        if row is not None:
+            layers += self._table_layers(row, len(line))
+        layers += [(a, b, style) for start, end, style in base_spans for a, b in place(start, end)]
         aids = self.aids if self.aids and self.aids.settings.enabled else None
         if self.ruler is not None and self.aids:
             if index != self.ruler:  # the ruler: everything else steps back
@@ -1124,7 +1295,7 @@ class BookView(ScrollView):
         elif aids and aids.settings.focus != "off" and not self._in_focus(index):
             layers.append((0, len(line), aids.faint + Style(bold=False)))
         layers += [
-            (start + shift, end + shift, style) for start, end, style in self._highlights.get(para, ())
+            (a, b, style) for start, end, style in self._highlights.get(para, ()) for a, b in place(start, end)
         ]
         if self.needle and para in self.matches:
             current = self.match_index >= 0 and self.matches[self.match_index] == para
@@ -1139,21 +1310,31 @@ class BookView(ScrollView):
         if selection and self.cursor:
             (first, a), (last, b) = selection
             if first <= para <= last:
-                start = a + shift if para == first else 0
-                end = b + shift if para == last else len(line)
                 style = Style(reverse=True) if self.anchor else Style(underline=True)
-                layers.append((start, end, style))
+                if row is not None:
+                    start = a if para == first else 0
+                    end = b if para == last else len(self.paras[para])
+                    layers += [(x, y, style) for x, y in place(start, end)]
+                else:
+                    start = a + shift if para == first else 0
+                    end = b + shift if para == last else len(line)
+                    layers.append((start, end, style))
             if para == self.cursor[0]:
-                layers.append((self.cursor[1] + shift, self._word_end(self.cursor) + shift, Style(reverse=True, bold=True)))
+                layers += [(x, y, Style(reverse=True, bold=True)) for x, y in place(self.cursor[1], self._word_end(self.cursor))]
         if self.pacing and para == self.pacing[0] and self.aids:
-            layers.append((self.pacing[1] + shift, self._word_end(self.pacing) + shift, self.aids.pacer))
+            layers += [(x, y, self.aids.pacer) for x, y in place(self.pacing[1], self._word_end(self.pacing))]
         # a label goes two cells into its match, or on its last letter at the end of a line
-        labels = {
-            min(target[1] + shift + 2, len(line) - 1): (label, target[1] + shift)
-            for label, target in self._targets.items()
-            if target[0] == para and indent <= target[1] + shift <= len(line) - 2
-            and self.starts[index] <= target[1] < self.starts[index] + len(line)
-        }
+        labels = {}
+        for label, target in self._targets.items():
+            if target[0] != para:
+                continue
+            if row is not None:
+                spots = place(target[1], target[1] + 1)
+                if spots and spots[0][0] <= len(line) - 2:
+                    x = spots[0][0]
+                    labels[min(x + 2, len(line) - 1)] = (label, x)
+            elif indent <= target[1] + shift <= len(line) - 2 and self.starts[index] <= target[1] < self.starts[index] + len(line):
+                labels[min(target[1] + shift + 2, len(line) - 1)] = (label, target[1] + shift)
         self._labels = set(labels)
         if labels:
             chars = list(line)

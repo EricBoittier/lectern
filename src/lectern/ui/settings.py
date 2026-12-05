@@ -1,7 +1,7 @@
 """The one settings screen, opened with `,` from anywhere.
 
 A list of sections on the left, the section's fields on the right:
-Notes & vault, Library, Tabs, arXiv, Mail, Playground, Wiki language.
+Notes & vault, Library, Tabs, Symbols, arXiv, Mail, Playground, Wiki language, News sources.
 ``↑`` ``↓`` choose a section, ``enter`` or ``tab`` goes into it, ``enter`` in a
 field saves its section, ``esc`` closes.
 """
@@ -16,32 +16,36 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, ContentSwitcher, Input, Label, OptionList, Static
+from textual.widgets import Button, Checkbox, ContentSwitcher, Input, Label, OptionList, Static
 from textual.widgets.option_list import Option
 
 from lectern import notebook, notes, sources, starts
 from lectern.librarysettings import LibrarySettings
+from lectern.ui import symbols
 from lectern.ui import tabs as source_tabs
 
 SECTIONS = {
     "notes": "Notes & vault",
     "library": "Library",
     "tabs": "Tabs",
+    "symbols": "Symbols",
     "arxiv": "arXiv start page",
     "mail": "Mail accounts",
     "playground": "Playground",
     "language": "Wiki language",
+    "news": "News sources",
 }
 PLAYGROUND_KEY = "playground_folder"
 
 
 class TabsEditor(OptionList):
-    """The source tabs in order: space shows or hides one, K and J move it."""
+    """The tabs in order: space shows or hides one, K and J move it, s splits a category or joins it again."""
 
     BINDINGS = [
         Binding("space,enter", "toggle", "Show/hide"),
         Binding("K,shift+up", "move(-1)", "Move up"),
         Binding("J,shift+down", "move(1)", "Move down"),
+        Binding("s", "split", "Split/join"),
     ]
 
     def __init__(self, layout: list[tuple[str, bool]], **kwargs) -> None:
@@ -54,11 +58,16 @@ class TabsEditor(OptionList):
     def draw(self, highlight: int | None = None) -> None:
         keep = self.highlighted if highlight is None else highlight
         self.clear_options()
-        for source, shown in self.tabs:
-            label = Text.assemble(("[x] " if shown else "[ ] ", "bold" if shown else "dim"), sources.NAMES[source])
-            if source == source_tabs.NEEDS_ACCOUNT:
+        for tab, shown in self.tabs:
+            label = Text.assemble(("[x] " if shown else "[ ] ", "bold" if shown else "dim"), source_tabs.label(tab))
+            if tab in source_tabs.CATEGORIES:
+                inside = " + ".join(sources.NAMES[source] for source in source_tabs.members(tab))
+                label.append(f"  {inside}", style="dim")
+            elif source_tabs.category_of(tab):
+                label.append(f"  of {source_tabs.name(source_tabs.category_of(tab) or '')} (s joins)", style="dim italic")
+            if tab == source_tabs.NEEDS_ACCOUNT:
                 label.append("  once a mail account exists", style="dim italic")
-            self.add_option(Option(label, id=source))
+            self.add_option(Option(label, id=tab))
         if keep is not None and self.tabs:
             self.highlighted = max(0, min(keep, len(self.tabs) - 1))
 
@@ -76,6 +85,22 @@ class TabsEditor(OptionList):
         self.tabs[index] = (source, not shown)
         self._save()
         self.draw()
+
+    def action_split(self) -> None:
+        """A category becomes its sources' own tabs, or a split source's category one tab again."""
+        index = self.highlighted
+        if index is None:
+            return
+        tab = self.tabs[index][0]
+        category = tab if tab in source_tabs.CATEGORIES else source_tabs.category_of(tab)
+        if category is None:
+            self.app.notify(f"{source_tabs.name(tab)} is one source; nothing to split")
+            return
+        app = self.app
+        source_tabs.set_split(app.catalog.get_meta, app.catalog.set_meta, category, tab == category)  # type: ignore[attr-defined]
+        self.tabs = source_tabs.layout(app.catalog.get_meta)  # type: ignore[attr-defined]
+        first = next(i for i, (t, _) in enumerate(self.tabs) if t == category or source_tabs.category_of(t) == category)
+        self.draw(first)
 
     def action_move(self, step: int) -> None:
         index = self.highlighted
@@ -140,10 +165,21 @@ class SettingsScreen(ModalScreen[bool]):
                         yield Label("Tabs of the lists", classes="heading")
                         yield TabsEditor(source_tabs.layout(get), id="tabs-editor")
                         yield Static(
-                            "space or enter shows or hides a tab, K and J (or shift+↑ ↓) move it. "
+                            "space or enter shows or hides a tab, K and J (or shift+↑ ↓) move it, "
+                            "s splits a category into its sources (or joins them again). "
+                            "A category searches its sources at once; in:hn in the search box keeps one. "
                             "Hidden tabs leave the tab bar, t and T, the number keys and space g t.",
                             classes="hint",
                         )
+                    with VerticalScroll(id="symbols"):
+                        yield Label("Symbols", classes="heading")
+                        yield Label("Emoji in the tabs, rows, status line and menu, or plain words (for fonts without emoji)")
+                        yield OptionList(
+                            Option("emoji   📚 Library  📄 Papers  💻 Code  🐙 GitHub", id="emoji"),
+                            Option("plain   Library  Papers  Code  GH GitHub", id="plain"),
+                            id="symbols-choice",
+                        )
+                        yield Static("enter chooses; space a s switches from anywhere.", classes="hint")
                     with VerticalScroll(id="arxiv"):
                         yield Label("arXiv start page", classes="heading")
                         yield Label("Categories whose newest papers the arXiv tab shows before a search")
@@ -164,6 +200,29 @@ class SettingsScreen(ModalScreen[bool]):
                         yield Label("Wiki language", classes="heading")
                         yield Label("Language of Wikipedia, Wikisource and Wikibooks (en, fr, de, simple…)")
                         yield Input(app.wiki_language, id="wiki-language")  # type: ignore[attr-defined]
+                    with VerticalScroll(id="news"):
+                        yield from self._news_fields()
+
+    def _news_fields(self) -> ComposeResult:
+        from lectern import frontpages, social
+
+        current = social.settings
+        yield Label("News sources", classes="heading")
+        yield Label("Subreddits of Reddit's front page (empty: r/popular)")
+        yield Input(" ".join(current.subreddits), placeholder="python science", id="news-subreddits")
+        yield Label("Mastodon instance (trends and hashtags)")
+        yield Input(current.mastodon, placeholder=social.DEFAULT_MASTODON, id="news-mastodon")
+        yield Label("Lemmy instance")
+        yield Input(current.lemmy, placeholder=social.DEFAULT_LEMMY, id="news-lemmy")
+        yield Label("Front pages (empty: the default ones)")
+        yield Input(" ".join(current.frontpages or ()), placeholder=" ".join(frontpages.DEFAULT), id="news-frontpages")
+        yield Static("Known: " + " ".join(frontpages.PRESETS), classes="hint")
+        yield Checkbox("List posts marked NSFW or sensitive", current.nsfw, id="news-nsfw")
+        yield Label("Reddit app keys, client_id:client_secret (optional: Reddit's API, when anonymous reading is refused)")
+        yield Input(password=True, placeholder="kept in the keychain", id="news-reddit-keys")
+        yield Label("X API bearer token (optional: X is read only through its API)")
+        yield Input(password=True, placeholder="kept in the keychain", id="news-x-token")
+        yield Static("enter in a field saves. r/name in the search box keeps one subreddit.", classes="hint")
 
     def on_mount(self) -> None:
         sections = self.query_one("#sections", OptionList)
@@ -191,6 +250,13 @@ class SettingsScreen(ModalScreen[bool]):
                 widget.focus()
                 return
 
+    @on(OptionList.OptionSelected, "#symbols-choice")
+    def _on_symbols(self, event: OptionList.OptionSelected) -> None:
+        event.stop()
+        if event.option.id:
+            self.app.set_symbols(event.option.id)  # type: ignore[attr-defined]
+            self.app.notify(f"Symbols: {event.option.id}")
+
     @on(OptionList.OptionSelected, "#vaults")
     def _on_vault(self, event: OptionList.OptionSelected) -> None:
         event.stop()
@@ -212,6 +278,8 @@ class SettingsScreen(ModalScreen[bool]):
             self.save_arxiv(event.value)
         elif field == "playground-folder":
             self.save_playground(event.value)
+        elif field.startswith("news-"):
+            self.save_news(field)
         elif field == "wiki-language":
             self.save_language(event.value)
 
@@ -240,10 +308,55 @@ class SettingsScreen(ModalScreen[bool]):
         self.app.catalog.set_meta(starts.ARXIV_KEY, " ".join(categories))  # type: ignore[attr-defined]
         starts.set_arxiv_categories(" ".join(categories))
         found = getattr(self.app, "found", {})
-        for key in [key for key in found if key and key[0] == "arxiv"]:
+        for key in [key for key in found if key and (key[0] == "arxiv" or isinstance(key[0], tuple) and "arxiv" in key[0])]:
             del found[key]  # the start page is made again
         self.query_one("#arxiv-categories", Input).value = " ".join(categories)
         self.app.notify(f"arXiv's start page: {', '.join(categories)}")
+
+    def save_news(self, field: str = "") -> None:
+        from lectern import frontpages, newsdesk, reddit, social, xapi
+
+        app = self.app
+        value = lambda name: self.query_one(f"#news-{name}", Input).value.strip()  # noqa: E731
+        if field == "news-x-token" and value("x-token"):
+            where = xapi.set_token(value("x-token"))
+            self.query_one("#news-x-token", Input).value = ""
+            newsdesk.register_x()
+            app.notify(f"X's token is kept in {where}; X joins News when the app starts again")
+            return
+        if field == "news-reddit-keys" and value("reddit-keys"):
+            if ":" not in value("reddit-keys"):
+                app.notify("Reddit's keys are client_id:client_secret", severity="error")
+                return
+            where = social.set_secret(reddit.SERVICE, "app", value("reddit-keys"), "Lectern: Reddit app keys")
+            self.query_one("#news-reddit-keys", Input).value = ""
+            app.notify(f"Reddit's keys are kept in {where}")
+            return
+        pages = value("frontpages").replace(",", " ").split()
+        bad = frontpages.unknown(pages)
+        if bad:
+            app.notify(f"Not front pages: {', '.join(bad)}", severity="error")
+            return
+        for name in ("mastodon", "lemmy"):
+            if value(name) and not social.normalise_host(value(name)):
+                app.notify(f"Not an instance: {value(name)}", severity="error")
+                return
+        set_meta = app.catalog.set_meta  # type: ignore[attr-defined]
+        set_meta(social.SUBREDDITS_KEY, " ".join(social.parse_subreddits(value("subreddits"))))
+        set_meta(social.MASTODON_KEY, social.normalise_host(value("mastodon")))
+        set_meta(social.LEMMY_KEY, social.normalise_host(value("lemmy")))
+        set_meta(social.FRONTPAGES_KEY, " ".join(pages))
+        set_meta(social.NSFW_KEY, "on" if self.query_one("#news-nsfw", Checkbox).value else "")
+        newsdesk.configure(app.catalog.get_meta)  # type: ignore[attr-defined]
+        found = getattr(app, "found", {})
+        for key in [key for key in found if key and any(source in newsdesk.SOURCES for source in (key[0] if isinstance(key[0], tuple) else (key[0],)))]:
+            del found[key]  # listed again with the new settings
+        app.notify("News sources saved")
+
+    @on(Checkbox.Changed, "#news-nsfw")
+    def _on_nsfw(self, event: Checkbox.Changed) -> None:
+        event.stop()
+        self.save_news()
 
     def save_playground(self, value: str) -> None:
         self.app.catalog.set_meta(PLAYGROUND_KEY, value.strip())  # type: ignore[attr-defined]
@@ -258,6 +371,6 @@ class SettingsScreen(ModalScreen[bool]):
         if code != app.wiki_language:  # type: ignore[attr-defined]
             app.wiki_language = code  # type: ignore[attr-defined]
             main = app._main()  # type: ignore[attr-defined]
-            if main is not None and main.source in sources.WIKIS:
+            if main is not None and any(source in sources.WIKIS for source in main.members):
                 main.refresh_results()
         app.notify(f"Wikis in {code}")

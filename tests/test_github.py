@@ -193,10 +193,10 @@ async def test_walking_a_repository(catalog, tmp_path, monkeypatch, api):
     })
     app = LecternApp(db_path=tmp_path / "catalog.db")
     async with app.run_test(size=(120, 30)) as pilot:
-        while app.screen.source != "github":
+        while app.screen.source != "code":
             await pilot.press("ctrl+t")
             await pilot.pause(0.05)
-        await pilot.press(*"thing", "enter")
+        await pilot.press("slash", *"thing", "enter")
         await pilot.pause(0.5)
         await pilot.press("enter")  # into the repository
         await pilot.pause(0.5)

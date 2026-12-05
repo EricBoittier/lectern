@@ -191,6 +191,7 @@ class Aids:
         background, foreground = variables["background"], variables["foreground"]
         # bands behind text; colours of text must be readable on them too
         self.ruler = Style(bgcolor=tint(foreground, background, foreground, 0.14))
+        self.zebra = Style(bgcolor=tint(foreground, background, foreground, 0.06))  # every other row of a table
         self.start_band = Style(bgcolor=tint(variables["accent"], background, foreground, 0.3))
         self.syllable_band = Style(bgcolor=tint(variables["secondary"], background, foreground, 0.22))
         grounds = [background]

@@ -13,6 +13,15 @@ Menu = dict[str, tuple[str, "str | Menu"]]
 
 MAX_TOP = 10  # top-level entries drawn on any one screen
 
+# The tabs of open items, under space g (space g s stays the shelf: tab sets are S and o).
+TABS: Menu = {
+    "g": ("tabs: pick one", "tab_pick"),
+    "x": ("close this tab", "tab_close"),
+    "P": ("pin or unpin this tab", "tab_pin"),
+    "G": ("send this tab to a group", "tab_group"),
+    "S": ("save the tabs as a set", "tab_save_set"),
+    "o": ("open a tab set", "tab_open_set"),
+}
 PLAYGROUND: Menu = {
     "p": ("back to the playground", "playground"),
     "o": ("projects", "playground_open"),
@@ -101,6 +110,7 @@ COMMON: Menu = {
         "m": ("mail", "source('mail')"),
         "a": ("agenda", "agenda"),
         "p": ("playground", PLAYGROUND),
+        **TABS,  # the tabs of open items (see workspace)
     }),
     "a": ("appearance", {
         "t": ("colour theme", "choose_theme"),
@@ -110,6 +120,7 @@ COMMON: Menu = {
         "0": ("kitty's own text size", "font_size_reset"),
         "r": ("reading aids", "reading"),
         "z": ("zen mode (Z)", "zen"),
+        "s": ("symbols: emoji or plain", "toggle_symbols"),
         "b": ("background", {
             "o": ("off", "background_off"),
             "t": ("translucent", "background_transparent"),
@@ -203,8 +214,10 @@ READER_ALIASES: Menu = {
 }
 # Only in the lists of the main screen.
 _SOURCE_KEYS = {
+    "papers": "p", "code": "c", "news": "n", "reference": "r", "web": "o",
     "gutenberg": "g", "wikipedia": "w", "wikisource": "s", "wikibooks": "b", "archive": "a", "arxiv": "x",
     "epmc": "e", "hn": "h", "github": "G", "hf": "H", "feeds": "f", "docs": "d", "library": "l", "mail": "m",
+    "websearch": "W", "browser": "B",
 }
 
 
@@ -218,19 +231,18 @@ def _visible_tabs(holders: tuple = ()) -> list[str] | None:
 
 
 def source_menu(holders: tuple = ()) -> Menu:
-    """A key per source tab that is shown, mnemonic where possible."""
-    from lectern import sources
+    """A key per tab that is shown (every tab, without a running app), mnemonic where possible."""
+    from lectern.ui import tabs
 
     shown = _visible_tabs(holders)
     menu: Menu = {}
-    for source, name in sources.SEARCHABLE.items():
-        if shown is not None and source not in shown:
-            continue
-        key = _SOURCE_KEYS.get(source, "")
+    for tab in shown if shown is not None else tabs.all_tabs():
+        name = tabs.name(tab)
+        key = _SOURCE_KEYS.get(tab, "")
         if not key or key in menu:
             key = next((c for c in name.lower() + name.upper() + "0123456789" if c.isalnum() and c not in menu), "")
         if key:
-            menu[key] = (name, f"source({source!r})")
+            menu[key] = (name, f"source({tab!r})")
     return menu
 
 
@@ -258,10 +270,14 @@ OPTIONAL = {
 def resolves(target: str, holders: tuple = ()) -> bool:
     """Whether an action can run: a source tab that is shown, or an action_ method."""
     from lectern import sources
+    from lectern.ui import tabs
 
     if target.startswith("source("):
         shown = _visible_tabs(holders)
-        return target[8:-2] in (sources.SEARCHABLE if shown is None else shown)
+        wanted = target[8:-2]
+        if shown is None:
+            return wanted in sources.SEARCHABLE or wanted in tabs.CATEGORIES
+        return tabs.tab_for(wanted, shown) is not None
     name = target.split("(")[0]
     return any(hasattr(holder, f"action_{name}") for holder in holders)
 
@@ -354,9 +370,15 @@ class LeaderMenu(Static):
 
     def _render_menu(self) -> Text:
         """Groups first, then commands, in columns as wide as the longest entry."""
+        from rich.cells import cell_len
+
+        from lectern.ui import symbols
+
         groups = [(k, v) for k, v in self.menu.items() if isinstance(v[1], dict)]
         commands = [(k, v) for k, v in self.menu.items() if not isinstance(v[1], dict)]
-        longest = max((len(NAMES.get(k, k)) + len(label) for k, (label, _) in self.menu.items()), default=10)
+        top = not self._trail  # the top level wears an emoji per entry
+        icons = {label: symbols.menu_icon(label) if top else "" for label, _ in self.menu.values()}
+        longest = max((len(NAMES.get(k, k)) + cell_len(icons[label] + label) for k, (label, _) in self.menu.items()), default=10)
         self._cell = min(self.CELL, longest + 6)
         columns = max(1, (self._width - 4) // self._cell)
         out = Text()
@@ -376,6 +398,7 @@ class LeaderMenu(Static):
                     cell = Text.assemble(
                         (f"{NAMES.get(key, key):>3} ", "bold"),
                         ("+" if group else " ", "dim"),
+                        icons[label],
                         (label, "bold cyan" if group else ""),
                     )
                     cell.truncate(self._cell, pad=True)

@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 from lxml import etree
 
-from lectern import docs, feeds, net, papers, remote, sources
+from lectern import docs, feeds, net, newsdesk, papers, remote, sources
 from lectern import query as queries
 from lectern.catalog import Book
 from lectern.remote import MAX_SEARCH_WAIT, Tick, make_book, no_tick
@@ -57,7 +57,7 @@ def set_arxiv_categories(value: str) -> None:
     global ARXIV_CATEGORIES
     ARXIV_CATEGORIES = parse_categories(value)
 # The label beside what a source lists without a query.
-DEFAULT_REASONS = {"hn": "front page", "github": "your feed", "hf": "daily papers", sources.FEEDS: "latest", sources.MAIL: "newest", sources.LIBRARY: "recent", sources.BROWSER: "tabs & recent"}
+DEFAULT_REASONS = {"hn": "front page", "github": "your feed", "hf": "daily papers", sources.FEEDS: "latest", sources.MAIL: "newest", sources.LIBRARY: "recent", sources.BROWSER: "tabs & recent", **newsdesk.REASONS}
 
 
 @dataclass(frozen=True)
@@ -82,8 +82,8 @@ def first_page(
     Blocking. ``tick`` is called while waiting and may raise to abandon the
     page. A failing part is reported to ``warn`` and left out.
     """
-    # no rabbit holes in the mailbox or the browsers; nor six searches at once to a search engine
-    wanted = _topics(topics) if source not in (sources.MAIL, sources.WEBSEARCH, sources.BROWSER) else []
+    # no rabbit holes in the mailbox or the browsers; nor six searches at once to a search engine or a social site
+    wanted = _topics(topics) if source not in (sources.MAIL, sources.WEBSEARCH, sources.BROWSER, *newsdesk.SOURCES) else []
     messages: list[str] = []  # collected from the workers, told in this thread
     pool = ThreadPoolExecutor(WIKI_WORKERS if source in sources.WIKIS else WORKERS)
     try:

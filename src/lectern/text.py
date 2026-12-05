@@ -78,13 +78,16 @@ def _wrap_line(line: str, width: int) -> list[str]:
     return textwrap.wrap(line, width, subsequent_indent=hang) or [""]
 
 
-def wrap(paras: list[str], width: int, breaks: Callable[[str], tuple[int, ...]] | None = None) -> list[tuple[int, str]]:
+def wrap(
+    paras: list[str], width: int, breaks: Callable[[str], tuple[int, ...]] | None = None, unbroken: frozenset[int] | set[int] = frozenset(),
+) -> list[tuple[int, str]]:
     """Wrap paragraphs to ``width`` columns.
 
     Returns ``(paragraph_index, line)`` pairs. Paragraphs are separated by an
     empty line attributed to the preceding paragraph. With ``breaks`` (where a
     word may be hyphenated) long words of prose are split between lines; the
-    lines hold no hyphen, but leave room for one to be shown.
+    lines hold no hyphen, but leave room for one to be shown; never those of the paragraphs
+    in ``unbroken``.
     """
     width = max(width, 10)
     out: list[tuple[int, str]] = []
@@ -96,7 +99,7 @@ def wrap(paras: list[str], width: int, breaks: Callable[[str], tuple[int, ...]] 
                     out.append((index, line))
                 else:
                     out.extend((index, chunk) for chunk in _wrap_line(line, width))
-        elif breaks is not None:
+        elif breaks is not None and index not in unbroken:
             out.extend((index, line) for line in _wrap_hyphenated(para, width, breaks))
         else:
             fast = _wrap_fast(para, width)

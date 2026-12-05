@@ -15,8 +15,9 @@ notes that live in Neovim and Obsidian.
 ## What it does
 
 - **One search box, many sources** — Project Gutenberg, Wikipedia, Wikisource,
-  Wikibooks, the Internet Archive, arXiv, Europe PMC, Hacker News, GitHub, Hugging
-  Face, RSS feeds, and any web page, PDF, EPUB, DOI or arXiv number.
+  Wikibooks, the Internet Archive, arXiv, Europe PMC, Hacker News, Reddit, Bluesky,
+  Mastodon, Lobsters, Lemmy, dev.to, news front pages, GitHub, Hugging Face, RSS feeds,
+  and any web page, PDF, EPUB, DOI or arXiv number.
 - **A search language** — phrases, exclusions, fields, dates, authors' lifetimes.
 - **Formulas** — LaTeX and MathML, drawn in kitty and Ghostty, as Unicode elsewhere.
 - **Code** — repositories, diffs and pull requests, coloured, with the same notes.
@@ -30,7 +31,8 @@ notes that live in Neovim and Obsidian.
 - **Good looks** — kitty's colours, translucency, and image backgrounds that keep
   the text readable.
 - **Offline** — what you have opened stays readable. No tracking; the app only ever
-  reads from servers. Only GitHub uses a login, the one of your `gh` command.
+  reads from servers. Only GitHub uses a login, the one of your `gh` command (Reddit
+  and X take API keys of your own, only if you give them).
 
 ## Install
 
@@ -90,6 +92,30 @@ dates; use `era:` for when the author lived.
 - **Europe PMC** — full text of open-access life-science papers.
 - **Hacker News** — the front page without a query. A story opens with the linked
   article followed by the discussion.
+- **News and social sites** — each lists its front page without a query (asked for at
+  most every five minutes) and opens a post like Hacker News: the post, the article it
+  links to, then the replies, threaded six deep. Settings › News sources holds the choices.
+  - 👽 **Reddit** — r/popular, or the subreddits of the setting; `r/python` (or
+    `r/python+rust`) in the box keeps those, words search. Posts marked NSFW are left out
+    unless the setting allows them. Reddit refuses anonymous reading from many networks:
+    then give it the keys of a Reddit app of your own (reddit.com/prefs/apps, type
+    "script"), as `client_id:client_secret` in the setting (kept in the keychain) or in
+    `REDDIT_CLIENT_ID` and `REDDIT_CLIENT_SECRET`, and it uses Reddit's API.
+  - 🦋 **Bluesky** — "What's Hot" through the public AppView; words search posts.
+  - 🐘 **Mastodon** — trending posts and links of one instance (mastodon.social until you
+    choose); words read a hashtag, as instances do not search posts without an account.
+  - 🦞 **Lobsters** — the hottest stories (`sort:new` the newest); words search.
+  - 🐭 **Lemmy** — the Hot posts of one instance (lemmy.world until you choose); words search.
+  - 🔧 **dev.to** — the top articles of the day; a word lists its tag (`rust`).
+  - 🌍 **Front pages** — the feeds of news sites, nothing to subscribe to: BBC, The Guardian,
+    NPR, Ars Technica, The Verge, Techmeme, Quanta and Nature until you choose; also BBC
+    World, The New York Times, Al Jazeera, Deutsche Welle, France 24, Le Monde, The
+    Economist, the FT, Wired, LWN, Slashdot, Tildes, Science and New Scientist (their names
+    are listed in the setting). AP and Reuters offer no public feed, so they are absent.
+  - 🐦 **X** — only through X's official API, never scraped, so it is absent until you
+    give a bearer token of your own (Settings › News sources, kept in the keychain, or
+    `X_BEARER_TOKEN`). Words search the last seven days; a user token also lists your home
+    timeline. Shown once the app starts again.
 - **GitHub** — without a query, what the people and projects you follow are doing;
   words search repositories. `enter` walks into a repository and its folders,
   `backspace` back out. Pull requests come with description, discussion and diff;
@@ -116,7 +142,11 @@ dates; use `era:` for when the author lived.
   Stroustrup's FAQs and papers; the C standard's free drafts (N1570, N3220); MDN and
   ECMA-262; the TypeScript Handbook and its standard library declarations (`lib.*.d.ts`). Names find their page (`str.split`, `std::vector`, `Vec`, `printf`,
   `Array.prototype.map`, `Partial`); `lang:rust`, `lang:ts` and the like narrow it. Only freely licensed texts
-  are included; books such as Stroustrup's or K&R are not.
+  are included; books such as Stroustrup's or K&R are not. Books meant to be read
+  through open whole from the catalogue, every chapter in order: the Rust books, the
+  Python Tutorial and Language Reference, the TypeScript Handbook, ECMA-262, the Core
+  Guidelines and the C drafts. The references (Python's library, `std`, cppreference,
+  MDN) open at their contents, and their pages are found by name.
 - **Library** — your own books and papers, searched as you type: PDFs, EPUBs, Markdown,
   text and HTML files in the folders you choose (Settings › Library, `,` on the tab;
   ~/Documents and ~/Books until you do), a Calibre library, the files
@@ -150,11 +180,22 @@ dates; use `era:` for when the author lived.
   then what is popular there: Gutenberg's and the Archive's most downloaded, Wikipedia's
   featured and most read, featured works of Wikisource and Wikibooks, new arXiv papers
   in the categories of Settings › arXiv (cs.LG and cs.AI until you choose), the manuals of Docs.
-- **`ctrl+r`** — a few texts at random from the tab's index.
-- **Tabs** — Library, arXiv, Hugging Face, GitHub, Docs, Wiki (Wikipedia and Gutenberg), Feeds, Hacker
-  News, and Mail once there is an account. Gutenberg, Wikisource, Wikibooks, the Internet
-  Archive and Europe PMC are switched on, and any tab hidden or moved, in Settings ›
-  Tabs. The app starts on the tab you left it on.
+- **`ctrl+r`** — a few texts at random from the tab's index (every source of a category).
+- **Tabs are categories** — 📚 Library · 📄 Papers (arXiv + Europe PMC) · 💻 Code (GitHub +
+  Hugging Face) · 📰 News (Feeds, Hacker News, Reddit, Lobsters, Bluesky, Mastodon, Lemmy,
+  dev.to, Front pages) · 📖 Reference (Wikipedia, with Gutenberg's
+  books mixed in, + Docs) · 🌐 Web (web search + browser) · 📧 Mail, once there is an account.
+  A category searches its sources at once and shows each as it answers, a badge per row
+  (📑 arXiv 🧬 PMC 🐙 GitHub 🤗 HF 📡 feed 🟧 HN 👽 Reddit 🦞 Lobsters 🦋 Bluesky 🐘 Mastodon
+  🐭 Lemmy 🔧 dev.to 🌍 front pages 🐦 X W Wikipedia 📗 Gutenberg 📘 Docs 🔎 web 🧭 browser);
+  the status line counts them (`💻 Code · 🐙 12 · 🤗 8 · 1.2s`). `in:hn` (or `kind:hn`,
+  `in:github`, `in:pmc`, `in:wiki`, `in:pg`, `in:reddit`, `in:bsky`…) keeps one source. Settings › Tabs shows, hides
+  and orders the tabs; `s` there splits a category into its own sources' tabs (or joins them
+  again). Gutenberg, Wikisource, Wikibooks and the Internet Archive are tabs of their own,
+  hidden at first. The app starts on the tab you left it on.
+- **Symbols** — emoji stand in for words in the tabs, rows, status line and the top of the
+  `space` menu; Settings › Symbols (or `space a s`) switches to plain words for fonts
+  without emoji. Narrow terminals show the tabs' emoji alone.
 - **`ctrl+o`** — anything else. A DOI opens the open-access full text if arXiv or
   Europe PMC has it, else the publisher's page.
 
@@ -167,7 +208,12 @@ dates; use `era:` for when the author lived.
 - `ctrl+o` open anything, `f` feeds, `b` browse Gutenberg, `s` the shelf (in the
   Library tab), `ctrl+r` a few texts at random from this tab
 - `l` wiki language, `,` settings, `r` refresh the catalogue, `q` quit
-- `1`–`9` the source tabs, numbered when there is room; a click on a tab works too
+- `1`–`9` the tabs (categories), numbered when there is room; a click on a tab works too
+- Keys on the list are commands; `/` goes to the search box (a letter that does nothing
+  says so once, rather than typing). In the box, `enter` searches and returns to the list,
+  `esc` or `↓` return without searching. `space` on the list is always the menu, and
+  `ctrl+p` (palette) and `F1` (keys) work from the box too, though not in an editor or chat,
+  where every key is the program's.
 
 **Reader**
 
@@ -189,7 +235,12 @@ dates; use `era:` for when the author lived.
 - `v` select, at first a sentence; `v` or `space` anchors, then `h` `j` `k` `l` `{`
   `}` move, `V` takes the paragraph, `o` swaps ends. `enter` highlights, `1`–`4` with
   a colour, `c` adds a note, `y` copies, `n` quotes into the notebook note, `a` into the
-  open AI chat (not sent). Dragging the mouse selects too.
+  open AI chat (not sent). Dragging the mouse selects and copies at once (📋), in the
+  text and in the editor and chat panes.
+- References: with the cursor of `v` on a citation marker (`[12]`, `[3, 7]`, `(Smith
+  et al., 2020)`), `f` or `g d` goes to its entry under REFERENCES, `b` back. On an
+  entry, `f` opens it (arXiv number, DOI or address), `B` shows its BibTeX, `z` sends it
+  to Zotero.
 - `c` note on this paragraph, `[` `]` previous/next highlight
 - `m` notes panel (`enter` jump, `e` edit, `x` colour, `d` delete); `ctrl+h` `ctrl+l`
   move between text and panel, `alt+h` `alt+l` resize it
@@ -233,7 +284,7 @@ The keys of earlier versions still work without being shown (`space v`, `space w
 `space a f`), the new meaning wins, and `space o` is now a group: open is `space o o`.
 
 **Settings** — `,` opens one screen with every setting, in sections: Notes & vault,
-Library, Tabs, arXiv start page, Mail accounts, Playground and Wiki language.
+Library, Tabs, Symbols, arXiv start page, Mail accounts, Playground and Wiki language.
 
 **Finding any key or command**
 
@@ -247,6 +298,35 @@ Library, Tabs, arXiv start page, Mail accounts, Playground and Wiki language.
 
 Pickers understand fzf's syntax (`'exact ^prefix suffix$ !not`); `ctrl+n` `ctrl+p`
 move, `ctrl+d` `ctrl+u` scroll the preview.
+
+## Tabs
+
+Every text, notebook note, AI chat, playground project and the calendar you open
+is a tab, shown in a one-row strip at the top of those screens: 📖 text, 🗒️ note,
+🤖 chat, 🧪 playground, 📅 calendar. 🏠 (click it, `space g h` or `alt+0`) goes to
+the lists, which are not a tab. Switching keeps each text's place, selection and
+notes panel, and the notebook, chat and playground keep their programs running.
+
+- `alt+1`…`alt+9` — show tab n (also over a running editor or chat; option+1… on macOS)
+- `g t` / `g T` — next / previous tab (`g` alone still goes to the top; `g t` puts the page back)
+- `alt+.` / `alt+,` — next / previous tab, from anywhere
+- `<` / `>` — move the tab left / right (at a group's edge the group moves)
+- `q` / `esc` in a text or the calendar — close its tab, back to the previous tab or the lists
+- `space g g` — pick a tab (fuzzy, with a preview); `space g x` closes one
+- `space g P` — pin: pinned tabs come first and are not closed
+- `space g G` — send the tab to a group; `space g S` / `space g o` save / open a named tab set
+
+Tabs are grouped by rabbit hole: a note or chat by its own, a text by the hole it
+was last quoted into or opened from. The open tabs, with each text's place, come
+back at the next start without loading anything until a tab is first shown; they
+and the sets are kept in `tabs.json` in the data folder.
+
+Limits: several texts, as many as you like; notes share the notebook's single
+editor (showing a note tab opens that file in it). Only one chat and one project
+run at a time: showing another chat or project tab ends the running one after a
+second press (the tab stays, and resumes). Closing a note, chat or project tab
+leaves its program running, reachable as before (`space n n`, `space k k`,
+`space g p p`). In the playground `<` `>` keep resizing the output.
 
 ## Reading aids
 
@@ -293,6 +373,29 @@ These work with the aids on or off (`R` leaves them alone):
 Syllables, hyphenation and function words follow the language of the text. Colours are
 kept at a contrast of at least 4.5:1 on the plain background and on every band and tint.
 Program text is left alone.
+
+## Tables, captions and references
+
+Tables are drawn to fit the column: aligned columns, a thin rule under the header,
+every other row tinted, numbers to the right, merged cells left blank below and beside
+the cell they belong to. A table too wide for the column is shown as records, one block
+per row with `header  value` lines. Tables stay text: search, selection and highlights
+work in them; they are never justified, hyphenated or given reading aids.
+
+Captions (`<figcaption>`, `<caption>`, Wikipedia's thumbnails, arXiv's and Europe PMC's
+figure and table labels) become their own paragraphs, `[Figure 3] Text`, dim and italic
+with the label in bold, above the table they describe. Figures themselves are not drawn.
+
+References of Wikipedia, arXiv's HTML papers and Europe PMC become one paragraph per
+entry under REFERENCES, `[12] Authors (year). “Title.” Venue. doi:… · PMID:…`; Europe
+PMC's shorten long author lists (`Carlos WG, Dela Cruz CS, … et al.`). Citation markers
+in the text stay as they are, dimmed (Wikipedia's are now kept). See the keys above for
+going from a marker to its entry.
+
+**Texts saved before this change** keep their old look until downloaded again with `r`
+(tables written as `a | b | c` are still drawn as tables). Downloading again changes the
+paragraphs: highlights and notes are found again by their quotes, but those inside
+tables, captions or the references may not be.
 
 ## Formulas
 

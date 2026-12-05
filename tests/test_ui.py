@@ -1,6 +1,7 @@
 """The interface as a whole: menus, keys screen, command palette, tabs, welcome."""
 
 import pytest
+from rich.cells import cell_len
 from textual.command import CommandPalette
 from textual.widgets import Tabs
 
@@ -8,6 +9,7 @@ from lectern import leader, paths, sources
 from lectern.app import BookList, LecternApp, MainScreen, ReaderScreen, ShelfScreen
 from lectern.picker import PickerScreen
 from lectern.ui import keys, welcome
+from lectern.ui import tabs
 from lectern.ui.tabs import SourceTabs
 
 from test_app import BOOK
@@ -119,8 +121,8 @@ def test_documented_leader_keys_still_work():
         action = press_path(path.split())
         assert isinstance(action, str) and action, path
     assert press_path(["R"], reading=False, main=True) == "random"
-    assert press_path(["t", "x"], reading=False, main=True) == "source('arxiv')"
-    assert press_path(["g", "t", "x"], reading=False, main=True) == "source('arxiv')"
+    assert press_path(["t", "p"], reading=False, main=True) == "source('papers')"  # the tabs are categories
+    assert press_path(["g", "t", "p"], reading=False, main=True) == "source('papers')"
     assert press_path(["v", "r"]) == "reading_log" and press_path(["n", "c"]) == "capture"
     # where an old path now means something new, the new meaning wins
     assert press_path(["n", "l"]) == "follow_link" and press_path(["a", "f"]) == "choose_font"
@@ -135,7 +137,7 @@ def test_old_and_new_paths_resolve_to_actions():
     for context, menu in [*leader.CONTEXTS, *leader.ALIAS_CONTEXTS]:
         for key, label, target in _leaves(menu):
             if target.startswith("source("):
-                assert target[8:-2] in sources.SEARCHABLE, target
+                assert target[8:-2] in sources.SEARCHABLE or target[8:-2] in tabs.CATEGORIES, target
                 continue
             if target in leader.OPTIONAL:
                 continue  # drawn only once its action exists (pruned otherwise)
@@ -170,7 +172,8 @@ def test_at_most_ten_entries_are_drawn_at_the_top():
 
 def test_every_source_has_a_key_in_the_source_menu():
     targets = {target for _, _, target in _leaves(leader.main_go()["t"][1])}
-    assert targets == {f"source({source!r})" for source in sources.SEARCHABLE}
+    assert targets == {f"source({tab!r})" for tab in tabs.all_tabs()}  # every tab: categories and lone sources
+    assert {source for tab in tabs.all_tabs() for source in tabs.members(tab)} == set(sources.SEARCHABLE)
 
     class App:
         def visible_tabs(self):
@@ -266,13 +269,13 @@ async def test_source_tabs_are_clickable_and_reachable_from_the_menu(app):
     async with app.run_test(size=(110, 32)) as pilot:
         await pilot.pause()
         main = app.screen
-        await pilot.click("#sources #hn")
+        await pilot.click("#sources #news")
         await pilot.pause(0.8)
-        assert main.source == "hn"
-        await pilot.press("down", "space", "t", "x")
+        assert main.source == "news" and {"feeds", "hn"} <= set(main.members)
+        await pilot.press("down", "space", "t", "p")
         await pilot.pause(0.8)
-        assert main.source == "arxiv"
-        assert main.query_one(Tabs).active == "arxiv"
+        assert main.source == "papers"
+        assert main.query_one(Tabs).active == "papers"
 
 
 async def test_source_tabs_shorten_rather_than_hide(app):
@@ -280,15 +283,14 @@ async def test_source_tabs_shorten_rather_than_hide(app):
         await pilot.pause(0.2)
         tabs = app.screen.query_one(SourceTabs)
         labels = {tab.id: tab.label_text for tab in tabs.query("Tab")}
-        assert labels["hf"] == "HF"
-        assert labels["hn"] == "HN"
-        assert sum(len(label) + 2 for label in labels.values()) <= 60 or labels["wikipedia"] == "Wiki"
+        assert "💻" in labels["code"] and "📰" in labels["news"]  # shortened, the emoji kept
+        assert sum(cell_len(label) + 2 for label in labels.values()) <= 60
     wide = LecternApp(db_path=app.db_path)
     async with wide.run_test(size=(240, 30)) as pilot:
         await pilot.pause(0.2)
         tabs = wide.screen.query_one(SourceTabs)
-        assert tabs.query_one("#hf").label_text.endswith("Hugging Face")
-        assert tabs.query_one("#gutenberg").label_text == "1 Gutenberg"  # its number key
+        assert tabs.query_one("#reference").label_text.endswith("📖 Reference")
+        assert tabs.query_one("#gutenberg").label_text == "1 📗 Gutenberg"  # its number key
         assert "Gutenberg" in str(tabs.query_one("#gutenberg").tooltip)
 
 
@@ -311,7 +313,7 @@ async def test_number_keys_switch_tabs(app):
     async with app.run_test(size=(110, 32)) as pilot:
         await pilot.press("down", "3")
         await pilot.pause(0.8)
-        assert app.screen.source == app.visible_tabs()[2] == "arxiv"
+        assert app.screen.source == app.visible_tabs()[2] == "papers"
 
 
 async def test_keys_screen_for_one_menu_branch(app):
@@ -360,7 +362,7 @@ async def test_ctrl_p_moves_in_pickers_instead_of_opening_the_palette(app):
 
 async def test_list_items_open_with_a_click(app):
     async with app.run_test(size=(110, 32)) as pilot:
-        await pilot.press(*"frank")
+        await pilot.press("slash", *"frank")
         await pilot.pause(0.4)
         results = app.screen.query_one(BookList)
         await pilot.click(results, offset=(4, 1))

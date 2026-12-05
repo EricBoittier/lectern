@@ -66,6 +66,9 @@ class Manual:
     front: str  # the path opened from the catalogue
     prefix: str = ""  # the paths of the site that belong to this manual; several are separated by spaces
     about: str = ""
+    # For a book read from start to end: the contents page that lists its
+    # chapters. Opening ``front`` then gives every chapter, in order.
+    chapters: str = ""
 
 
 # The declarations of TypeScript's standard library, from the last release
@@ -116,11 +119,13 @@ MANUALS = [
     ),
     Manual(
         "python-reference", "python", "Python", "The Python Language Reference", f"Guido van Rossum; {PSF}",
-        "PSF License", "reference/index.html", "reference/", "The syntax and core semantics of Python.",
+        "PSF License", "reference/", "reference/", "The syntax and core semantics of Python.",
+        chapters="reference/index.html",
     ),
     Manual(
         "python-tutorial", "python", "Python", "The Python Tutorial", f"Guido van Rossum; {PSF}",
-        "PSF License", "tutorial/index.html", "tutorial/", "An informal introduction, first written by Guido van Rossum.",
+        "PSF License", "tutorial/", "tutorial/", "An informal introduction, first written by Guido van Rossum.",
+        chapters="tutorial/index.html",
     ),
     Manual(
         "python-docs", "python", "Python", "Python HOWTOs, FAQs and C API", PSF, "PSF License", "index.html", "",
@@ -195,8 +200,9 @@ MANUALS = [
     ),
     Manual(
         "ts-handbook", "typescript", "TypeScript", "The TypeScript Handbook", "Microsoft and the TypeScript contributors",
-        "CC-BY-4.0 (code samples: MIT)", "docs/handbook/intro.html", "docs/",
+        "CC-BY-4.0 (code samples: MIT)", "docs/handbook/", "docs/",
         "The language guide and reference from typescriptlang.org, with the utility types.",
+        chapters="docs/handbook/intro.html",
     ),
     Manual(
         "ts-lib", "ts-lib", "TypeScript", "TypeScript standard library declarations", "Microsoft and the TypeScript contributors",
@@ -258,7 +264,7 @@ def web_url(key: str) -> str:
     if site.id == "ecma262" and path.startswith("#"):
         return f"https://tc39.es/ecma262/{path}"
     if site.id == "ecma262" and not path:
-        return "https://tc39.es/ecma262/multipage/"
+        return "https://tc39.es/ecma262/"  # the whole specification on one page
     if site.id == "ts-lib":
         return f"https://github.com/microsoft/TypeScript/blob/{TS_RELEASE}/src/lib/{path.partition('#')[0]}"
     return site.base + path
@@ -991,7 +997,10 @@ def fetch_text(http: httpx.Client, key: str, tick: Tick = no_tick, progress: Pro
     manual = manual_of(site.id, path)
     url = web_url(key)
     try:
-        title, content = _read(http, site, page, fragment, tick, progress)
+        if manual.chapters and path == manual.front:
+            title, content = manual.title, _whole(http, site, manual, tick, progress)
+        else:
+            title, content = _read(http, site, page, fragment, tick, progress)
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code in (404, 410):
             raise BookNotAvailable(url) from exc
@@ -1016,8 +1025,49 @@ def _read(http: httpx.Client, site: Site, page: str, fragment: str, tick: Tick, 
     if site.kind == "pep":
         url = f"https://peps.python.org/pep-{int(page or 0):04d}/"
     elif site.kind == "ecma" and not page:
-        url = "https://tc39.es/ecma262/" if fragment else site.base
+        url = "https://tc39.es/ecma262/"  # the single-page edition: the whole specification
     else:
         url = site.base + page
     data = net.get_document(url, progress, http).data
     return html_text(data, site.kind, fragment)
+
+
+def chapters(html: str, kind: str, contents: str) -> list[str]:
+    """The pages of a book in reading order, from its contents page at ``contents``.
+
+    Sphinx: the top-level entries of the table of contents. typescriptlang.org:
+    the introduction, then the handbook's own pages in the sidebar.
+    """
+    tree = lxml_html.document_fromstring(html)
+    if kind == "sphinx":
+        hrefs = tree.xpath(
+            f'//div[{_class_has("toctree-wrapper")}]//li[{_class_has("toctree-l1")}]/a/@href'
+        )
+    else:
+        hrefs = [contents.rpartition("/")[2]] + [
+            href for href in tree.xpath("//a/@href") if href.startswith("/docs/handbook/2/")
+        ]
+    folder = contents.rpartition("/")[0] + "/"
+    pages: list[str] = []
+    for href in hrefs:
+        path = urljoin("/" + contents, href.partition("#")[0]).lstrip("/")
+        if path.startswith(folder) and path.endswith(".html") and path not in pages:
+            pages.append(path)
+    return pages
+
+
+def _whole(http: httpx.Client, site: Site, manual: Manual, tick: Tick, progress: Progress | None) -> str:
+    """Every chapter of a book, one after another, as mdBook's print.html gives them."""
+    pages = chapters(_get_text(http, site.base + manual.chapters, tick), site.kind, manual.chapters)
+    if not pages:
+        raise BookNotAvailable(f"no chapters in {site.base + manual.chapters}")
+    parts = []
+    for number, page in enumerate(pages):
+        if progress:
+            progress(number, len(pages))  # also lets the reader cancel
+        tick()
+        title, content = html_text(net.get_document(site.base + page, None, http).data, site.kind)
+        parts.append(_with_title(title, content).rstrip("\n"))
+    if progress:
+        progress(len(pages), len(pages))
+    return "\n\n\n".join(parts)

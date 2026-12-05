@@ -31,7 +31,7 @@ def test_links_in():
 
 async def test_open_in_browser_sends_the_highlighted_text(app, sent):
     async with app.run_test(size=(100, 30)) as pilot:
-        await pilot.press(*"frank")
+        await pilot.press("slash", *"frank")
         await pilot.pause(0.3)
         assert app.screen.query_one(BookList).current.id == 84
         app.action_open_in_browser()
@@ -41,7 +41,7 @@ async def test_open_in_browser_sends_the_highlighted_text(app, sent):
 async def test_search_in_browser_sends_the_query(app, sent, monkeypatch):
     monkeypatch.setattr(websearch, "settings", websearch.Settings())
     async with app.run_test(size=(100, 30)) as pilot:
-        await pilot.press(*"zzz")
+        await pilot.press("slash", *"zzz")
         await pilot.pause(0.3)
         app.action_search_in_browser()
         assert sent == [("https://duckduckgo.com/?q=zzz", None)]
@@ -63,7 +63,7 @@ async def test_find_browser_picker_opens_a_link(app, monkeypatch):
 
 async def test_browser_links_of_the_text(app, sent):
     async with app.run_test(size=(100, 30)) as pilot:
-        await pilot.press(*"frank")
+        await pilot.press("slash", *"frank")
         await pilot.pause(0.3)
         await pilot.press("enter", "enter")
         await pilot.pause(0.5)

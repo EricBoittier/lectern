@@ -504,3 +504,46 @@ def test_typescript_addresses():
     assert docs.web_url("ts-lib:es5.d.ts#Partial").endswith("/src/lib/es5.d.ts")
     assert docs.recognise("https://github.com/someone/else") is None
     assert docs.manual_of("ts-lib", "es5.d.ts#Partial").language == "TypeScript"
+
+
+def test_a_book_opens_whole():
+    contents = b"""<html><body><div role="main"><h1>The Python Tutorial</h1>
+<div class="toctree-wrapper compound"><ul>
+<li class="toctree-l1"><a class="reference internal" href="appetite.html">1. Whetting Your Appetite</a></li>
+<li class="toctree-l1"><a class="reference internal" href="controlflow.html">4. More Control Flow Tools</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="controlflow.html#if-statements">4.1. if Statements</a></li></ul></li>
+<li class="toctree-l1"><a class="reference internal" href="https://example.com/">elsewhere</a></li>
+</ul></div></div></body></html>"""
+    page = "<html><body><div role='main'><h1>{0}</h1><p>{0} text.</p></div></body></html>"
+    pages = {
+        "https://docs.python.org/3/tutorial/index.html": contents,
+        "https://docs.python.org/3/tutorial/appetite.html": page.format("Whetting Your Appetite").encode(),
+        "https://docs.python.org/3/tutorial/controlflow.html": page.format("More Control Flow Tools").encode(),
+    }
+    seen, progress = [], []
+    with client(pages, seen) as http:
+        content = docs.fetch_text(http, "python:tutorial/", progress=lambda done, total: progress.append((done, total)))
+    assert content.startswith("The Python Tutorial\n\nWHETTING YOUR APPETITE")
+    assert content.index("Whetting Your Appetite text.") < content.index("More Control Flow Tools text.")
+    assert "example.com" not in " ".join(seen) and seen.count("https://docs.python.org/3/tutorial/controlflow.html") == 1
+    assert progress == [(0, 2), (1, 2), (2, 2)]
+    assert docs.book_for("python:tutorial/").title == "The Python Tutorial"
+    assert docs.recognise(docs.web_url("python:tutorial/")) == "python:tutorial/"
+
+
+def test_typescript_handbook_chapters():
+    sidebar = b"""<nav><a href="/docs/handbook/intro.html">The TypeScript Handbook</a>
+<a href="/docs/handbook/2/basic-types.html">The Basics</a><a href="/docs/handbook/2/narrowing.html#x">Narrowing</a>
+<a href="/docs/handbook/2/basic-types.html">again</a><a href="/docs/handbook/utility-types.html">Utility Types</a></nav>"""
+    assert docs.chapters(sidebar.decode(), "typescript", "docs/handbook/intro.html") == [
+        "docs/handbook/intro.html", "docs/handbook/2/basic-types.html", "docs/handbook/2/narrowing.html",
+    ]
+
+
+def test_ecma_opens_the_single_page_edition():
+    spec = b"""<html><body><div id="spec-container"><emu-clause id="sec-intro"><h1>Introduction</h1><p>Intro.</p></emu-clause>
+<emu-clause id="sec-other"><h1>Other</h1><p>All of it.</p></emu-clause></div></body></html>"""
+    with client({"https://tc39.es/ecma262/": spec}) as http:
+        content = docs.fetch_text(http, "ecma262:")
+    assert "Intro." in content and "All of it." in content
+    assert docs.web_url("ecma262:") == "https://tc39.es/ecma262/"
