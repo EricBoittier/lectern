@@ -27,7 +27,7 @@ def app(catalog, tmp_path, monkeypatch):
     from lectern import starts
 
     # start pages come from the network; the Gutenberg tab keeps its local list
-    def first_page(source, topics, language="en", tick=None, subscriptions=None, warn=None):
+    def first_page(source, topics, language="en", tick=None, subscriptions=None, warn=None, deadline=None):
         if source == sources.GUTENBERG:
             return starts.Start()
         return starts.Start(sources.search(source, "", language, tick, subscriptions, warn))

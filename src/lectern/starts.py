@@ -6,21 +6,30 @@ what is popular or featured on the source today.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
+import threading
+import time
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
+from pathlib import Path
 from datetime import UTC, datetime, timedelta
 
 import httpx
 from lxml import etree
 
-from lectern import docs, feeds, net, newsdesk, papers, remote, sources
+from lectern import docs, feeds, net, newsdesk, papers, paths, remote, sources
 from lectern import query as queries
 from lectern.catalog import Book
 from lectern.remote import MAX_SEARCH_WAIT, Tick, make_book, no_tick
 
 MAX_TOPICS = 6
+SLOW = ("arxiv", "epmc")  # each search takes seconds: fewer topics
+SLOW_TOPICS = 3
+DEADLINE = 10.0  # seconds a start page may take before showing what it has
+CACHE_AGE = 12 * 3600  # a kept start page is shown at once for this long, and renewed meanwhile
 PER_TOPIC = 4
 MAX_POPULAR = 40
 WORKERS = 3  # requests in flight at once, to stay polite
@@ -64,6 +73,7 @@ DEFAULT_REASONS = {"hn": "front page", "github": "your feed", "hf": "daily paper
 class Start:
     books: list[Book] = field(default_factory=list)  # suggestions first, then popular ones
     reasons: dict[int, str] = field(default_factory=dict)  # book id -> why it is listed
+    complete: bool = True  # False if parts were left out for being late
 
 
 Labelled = list[tuple[Book, str]]
@@ -76,28 +86,39 @@ def first_page(
     tick: Tick = no_tick,
     subscriptions: list[feeds.Feed] | None = None,
     warn: Callable[[str], None] = lambda message: None,
+    deadline: float | None = None,
 ) -> Start:
     """Suggestions for ``topics`` on ``source``, then its popular texts.
 
     Blocking. ``tick`` is called while waiting and may raise to abandon the
-    page. A failing part is reported to ``warn`` and left out.
+    page. A failing part is reported to ``warn`` and left out; with a
+    ``deadline`` (seconds), parts not back by then are left out quietly.
     """
     # no rabbit holes in the mailbox or the browsers; nor six searches at once to a search engine or a social site
     wanted = _topics(topics) if source not in (sources.MAIL, sources.WEBSEARCH, sources.BROWSER, *newsdesk.SOURCES) else []
+    if source in SLOW:
+        wanted = wanted[:SLOW_TOPICS]
     messages: list[str] = []  # collected from the workers, told in this thread
     pool = ThreadPoolExecutor(WIKI_WORKERS if source in sources.WIKIS else WORKERS)
+    late: set[Future] = set()
     try:
         popular = pool.submit(_popular, source, language, tick, subscriptions, messages.append)
         found = [pool.submit(_topic_search, source, topic, language, tick, subscriptions, messages.append) for topic in wanted]
         pending: set[Future] = {popular, *found}
+        until = time.monotonic() + deadline if deadline else None
         while pending:
             tick()
+            if until is not None and time.monotonic() > until:
+                late = pending
+                break
             pending = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)[1]
         tick()
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
     results, failures = [], []
     for topic, future in zip(wanted, found):
+        if future in late:
+            continue
         try:
             results.append([(book, f"rabbit hole: {topic}") for book in future.result()])
         except Exception as exc:  # noqa: BLE001 - one topic must not sink the page
@@ -106,14 +127,77 @@ def first_page(
         topic, exc = failures[0]
         more = f" and {len(failures) - 1} more" if len(failures) > 1 else ""
         messages.append(f"could not look up “{topic}”{more}: {net.describe(exc)}")
-    try:
-        featured = popular.result()[:MAX_POPULAR]
-    except Exception as exc:  # noqa: BLE001 - nor the popular part
-        featured = []
-        messages.append(f"could not list what is popular on {sources.NAMES.get(source, source)}: {net.describe(exc)}")
+    featured = []
+    if popular not in late:
+        try:
+            featured = popular.result()[:MAX_POPULAR]
+        except Exception as exc:  # noqa: BLE001 - nor the popular part
+            messages.append(f"could not list what is popular on {sources.NAMES.get(source, source)}: {net.describe(exc)}")
     for message in dict.fromkeys(messages):
         warn(message)
-    return _combine(_interleave(results, PER_TOPIC) + featured)
+    page = _combine(_interleave(results, PER_TOPIC) + featured)
+    return replace(page, complete=not late)
+
+
+# -- kept on disk, so that a tab opens at once --------------------------------
+
+
+def _cache_file(source: str, topics: list[str], language: str) -> Path:
+    digest = hashlib.sha1(json.dumps([source, language, topics]).encode()).hexdigest()[:12]
+    return paths.data_dir() / "starts" / f"{source}-{digest}.json"
+
+
+def _save(path: Path, page: Start) -> None:
+    data = {"books": [asdict(book) for book in page.books], "reasons": {str(k): v for k, v in page.reasons.items()}}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    net.write_atomic(path, json.dumps(data).encode("utf-8"))
+
+
+def _load(path: Path) -> Start | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return Start([Book(**book) for book in data["books"]], {int(k): v for k, v in data["reasons"].items()})
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def cached_page(
+    source: str,
+    topics: list[str],
+    language: str = "en",
+    tick: Tick = no_tick,
+    subscriptions: list[feeds.Feed] | None = None,
+    warn: Callable[[str], None] = lambda message: None,
+) -> Start:
+    """The start page for a tab, quickly: the one kept from last time, if any, else one made
+    within DEADLINE seconds. Either way a complete page is made in the background for next time."""
+    path = _cache_file(source, topics, language)
+    kept = _load(path) if time.time() - _mtime(path) < CACHE_AGE else None
+
+    def refresh() -> None:
+        try:
+            page = first_page(source, topics, language, no_tick, subscriptions)
+        except Exception:  # noqa: BLE001 - only for next time
+            return
+        if page.books:
+            _save(path, page)
+
+    if kept is not None and kept.books:
+        threading.Thread(target=refresh, daemon=True).start()
+        return kept
+    page = first_page(source, topics, language, tick, subscriptions, warn, deadline=DEADLINE)
+    if page.books:
+        _save(path, page)
+    if not page.complete:
+        threading.Thread(target=refresh, daemon=True).start()
+    return page
+
+
+def _mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
 
 
 def _topics(topics: list[str]) -> list[str]:

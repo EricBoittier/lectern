@@ -1367,7 +1367,7 @@ class MainScreen(BookActions):
         pages: dict[str, starts.Start] = {}
 
         def page(one: str) -> list[Book]:
-            pages[one] = starts.first_page(one, topics, language, tick, subscriptions, warn)
+            pages[one] = starts.cached_page(one, topics, language, tick, subscriptions, warn)
             return pages[one].books
 
         def partial(found: dict[str, list[Book]]) -> None:

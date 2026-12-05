@@ -234,3 +234,41 @@ def test_arxiv_categories_are_a_setting(monkeypatch):
     monkeypatch.setattr(starts, "ARXIV_CATEGORIES", starts.ARXIV_CATEGORIES)
     starts.set_arxiv_categories("math.AG")
     assert starts.ARXIV_CATEGORIES == ("math.AG",)
+
+
+def test_a_late_part_is_left_out_and_the_page_kept_for_next_time(tmp_path, monkeypatch):
+    import threading
+    import time as clock
+
+    monkeypatch.setenv("LECTERN_DATA", str(tmp_path))
+    gate = threading.Event()
+    quick = make_book("hn", "1", "Quick")
+    slow = make_book("hn", "2", "Slow")
+    monkeypatch.setattr(starts, "_popular", lambda *a: [(quick, "front page")])
+
+    def topic_search(source, topic, *a):
+        gate.wait(5)
+        return [slow]
+
+    monkeypatch.setattr(starts, "_topic_search", topic_search)
+    monkeypatch.setattr(starts, "DEADLINE", 0.3)
+    started = clock.monotonic()
+    page = starts.cached_page("arxiv", ["Reasoning"])
+    assert clock.monotonic() - started < 2  # the late topic did not hold the page up
+    assert [book.title for book in page.books] == ["Quick"] and not page.complete
+    gate.set()  # the background run now finishes the whole page and keeps it
+    for _ in range(50):
+        again = starts.cached_page("arxiv", ["Reasoning"])
+        if len(again.books) == 2:
+            break
+        clock.sleep(0.1)
+    assert {book.title for book in again.books} == {"Quick", "Slow"}
+    assert again.reasons[slow.id] == "rabbit hole: Reasoning"
+
+
+def test_slow_sources_search_fewer_topics(monkeypatch):
+    asked = []
+    monkeypatch.setattr(starts, "_popular", lambda *a: [])
+    monkeypatch.setattr(starts, "_topic_search", lambda source, topic, *a: asked.append(topic) or [])
+    starts.first_page("epmc", ["a", "b", "c", "d", "e"])
+    assert asked and len(asked) == starts.SLOW_TOPICS
