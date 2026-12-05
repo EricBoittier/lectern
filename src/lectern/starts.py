@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 from lxml import etree
 
-from lectern import docs, feeds, net, newsdesk, papers, paths, remote, sources
+from lectern import docs, feeds, images, net, newsdesk, papers, paths, remote, sources
 from lectern import query as queries
 from lectern.catalog import Book
 from lectern.remote import MAX_SEARCH_WAIT, Tick, make_book, no_tick
@@ -69,6 +69,13 @@ def set_arxiv_categories(value: str) -> None:
 DEFAULT_REASONS = {"hn": "front page", "github": "your feed", "hf": "daily papers", sources.FEEDS: "latest", sources.MAIL: "newest", sources.LIBRARY: "recent", sources.BROWSER: "tabs & recent", **newsdesk.REASONS}
 
 
+# The label beside what an image source shows before a search.
+IMAGE_REASONS = {
+    "commons": "featured picture", "nasa": "recent", "met": "highlight", "cleveland": "highlight", "chan": "new threads",
+    "deviantart": "popular", "danbooru": "popular", "safebooru": "latest",
+}
+
+
 @dataclass(frozen=True)
 class Start:
     books: list[Book] = field(default_factory=list)  # suggestions first, then popular ones
@@ -95,7 +102,8 @@ def first_page(
     ``deadline`` (seconds), parts not back by then are left out quietly.
     """
     # no rabbit holes in the mailbox or the browsers; nor six searches at once to a search engine or a social site
-    wanted = _topics(topics) if source not in (sources.MAIL, sources.WEBSEARCH, sources.BROWSER, *newsdesk.SOURCES) else []
+    # nor of image sources, whose searches cost several requests each
+    wanted = _topics(topics) if source not in (sources.MAIL, sources.WEBSEARCH, sources.BROWSER, *newsdesk.SOURCES, *images.NAMES) else []
     if source in SLOW:
         wanted = wanted[:SLOW_TOPICS]
     messages: list[str] = []  # collected from the workers, told in this thread
@@ -266,6 +274,11 @@ def _topic_search(
 def _popular(
     source: str, language: str, tick: Tick, subscriptions: list[feeds.Feed] | None, warn: Callable[[str], None]
 ) -> Labelled:
+    if images.handles(source):
+        books = images.featured(source, tick, warn)
+        reason = IMAGE_REASONS.get(source, "featured")
+        return [(book, "picture of the day" if not index and source == "commons" and "Picture of the Day" in book.bookshelves else reason)
+                for index, book in enumerate(books)]
     if source in DEFAULT_REASONS:
         return [(book, DEFAULT_REASONS[source]) for book in sources.search(source, "", language, tick, subscriptions, warn)]
     with net.client() as http:

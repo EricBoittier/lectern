@@ -39,7 +39,7 @@ from textual.widgets.option_list import Option
 from textual.worker import get_current_worker
 
 from lectern import (
-    activity, aids, backdrop, citation, code, diary, documents, editor, feeds, font, fontpicker, github, graphics, gutenberg, holdings, leader, library, net, notebook, notes,
+    activity, aids, backdrop, citation, code, diary, documents, editor, feeds, font, fontpicker, github, graphics, gutenberg, holdings, images, leader, library, net, notebook, notes,
     mail, pageimages, paths, preview, randoms, readingthemes, sources, starts, text, theme, themepicker, zotero,
 )
 from lectern import query as queries
@@ -50,6 +50,8 @@ from lectern.catalog import Book, Catalog, connect
 from lectern.notespanel import NotesPanel
 from lectern.picker import Item, PickerScreen, fuzzy
 from lectern.browserscreen import BrowserActions
+from lectern.imageactions import ImageActions
+from lectern.imagegrid import ImageGrid
 from lectern.mailscreen import MailActions
 from lectern.playgroundscreen import PlaygroundActions
 from lectern.shelf import Shelf
@@ -161,6 +163,12 @@ class BookList(OptionList):
     def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
         self.books: list[Book] = []
+        self.grid: ImageGrid | None = None  # shows the books instead, as thumbnails (the Images tab)
+
+    def focus(self, scroll_visible: bool = True):
+        if self.grid is not None:
+            return self.grid.focus(scroll_visible)
+        return super().focus(scroll_visible)
 
     def set_books(self, books: list[Book], extra: dict[int, str] | None = None, show_source: bool = False, keep: bool = False) -> None:
         """``show_source``: a badge per row (📑 arXiv, 🐙 GitHub…) where sources mix; ``keep`` the highlighted text."""
@@ -186,14 +194,20 @@ class BookList(OptionList):
         if books:
             ids = [book.id for book in books]
             self.highlighted = ids.index(before.id) if before is not None and before.id in ids else 0
+        if self.grid is not None:
+            self.grid.set_books(books, extra, keep)
 
     def show_message(self, message: str) -> None:
         """Show a line instead of books."""
         self.set_books([])
         self.add_option(Option(Text(message, style="italic dim"), disabled=True))
+        if self.grid is not None:
+            self.grid.show_message(message)
 
     @property
     def current(self) -> Book | None:
+        if self.grid is not None:
+            return self.grid.current
         if self.highlighted is None or not self.books:
             return None
         return self.books[self.highlighted]
@@ -213,6 +227,8 @@ class PreviewPane(VerticalScroll):
     PreviewPane { width: 45%; height: 1fr; border-left: solid $primary; padding: 0 1; display: none; }
     PreviewPane.visible { display: block; }
     PreviewPane.narrow { width: 40%; }
+    PreviewPane #preview-image { height: 16; display: none; }
+    PreviewPane.image #preview-image { display: block; }
     """
 
     DELAY = 0.5  # before asking a server
@@ -223,6 +239,9 @@ class PreviewPane(VerticalScroll):
         self._timer: Timer | None = None
 
     def compose(self) -> ComposeResult:
+        from lectern.imageview import Picture
+
+        yield Picture(id="preview-image")
         yield Static("", id="preview-text", markup=False)
 
     def on_mount(self) -> None:
@@ -251,6 +270,12 @@ class PreviewPane(VerticalScroll):
     def _render_book(self) -> None:
         self._timer = None
         book = self.book
+        picture = images.result_of(book)
+        self.set_class(picture is not None, "image")
+        if picture is not None:  # an image of the Images tab: larger, with what is known of it
+            self._update(images.describe(picture))
+            self.load_image(picture)
+            return
         self._update(preview.details(book) if book else "")
         if book:
             self.load(book)
@@ -263,6 +288,25 @@ class PreviewPane(VerticalScroll):
         except OSError as exc:
             wanted, content = False, Text(f"No preview: {exc}", style="dim")
         self.app.call_from_thread(self._loaded, book, content, wanted)
+
+    @work(thread=True, exclusive=True, group="preview-image")
+    def load_image(self, picture: images.ImageResult) -> None:
+        try:
+            path = images.thumbnail(picture)
+        except Exception as exc:  # noqa: BLE001 - said in the pane
+            self.app.call_from_thread(self.notify_image, picture, None, net.describe(exc))
+            return
+        self.app.call_from_thread(self.notify_image, picture, path, "")
+
+    def notify_image(self, picture: images.ImageResult, path: Path | None, why: str) -> None:
+        from lectern.imageview import Picture
+
+        if not self.is_attached or images.result_of(self.book) != picture:
+            return
+        if path is not None:
+            self.query_one("#preview-image", Picture).show(path)
+        else:
+            self.query_one("#preview-text", Static).update(Text.assemble((f"✗ no thumbnail: {why}\n\n", "dim"), images.describe(picture)))
 
     @work(thread=True, exclusive=True, group="preview-fetch")
     def fetch(self, book: Book) -> None:
@@ -1110,6 +1154,9 @@ class MainScreen(BookActions):
     MainScreen Input { margin: 0 1; }
     MainScreen .with-preview { height: 1fr; }
     MainScreen BookList { width: 1fr; height: 1fr; margin: 0 1; }
+    MainScreen ImageGrid { display: none; }
+    MainScreen.image-tab ImageGrid { display: block; }
+    MainScreen.image-tab BookList { display: none; }
     """
 
     SEARCH_DELAY = 0.15
@@ -1150,13 +1197,40 @@ class MainScreen(BookActions):
         yield Input(placeholder=self.placeholder(), id="query")
         with Horizontal(classes="with-preview"):
             yield BookList(id="results")
+            yield ImageGrid(id="grid")
             yield PreviewPane()
         yield ActivityBar()
         yield Footer()
 
     def on_mount(self) -> None:
+        self._set_grid()
         self.query_one(BookList).focus()  # keys are commands until / (or a click) goes to the search box
         self.refresh_results()
+
+    def _set_grid(self) -> None:
+        """Thumbnails in a grid for the Images tab (and its sources' tabs), the one-line list elsewhere."""
+        on = all(images.handles(member) for member in self.members)
+        results, grid = self.query_one(BookList), self.query_one(ImageGrid)
+        if on == (results.grid is not None):
+            return
+        focused = results.has_focus or grid.has_focus
+        self.set_class(on, "image-tab")
+        results.grid = grid if on else None
+        if on:
+            grid.set_books(results.books)
+        else:
+            grid.clear()
+        if focused:
+            results.focus()
+
+    @on(ImageGrid.Highlighted)
+    def _grid_highlighted(self, event: ImageGrid.Highlighted) -> None:
+        for pane in self.query(PreviewPane):
+            pane.show(event.book)
+
+    @on(ImageGrid.Selected)
+    def _grid_selected(self, event: ImageGrid.Selected) -> None:
+        self.app.open_book(event.book)  # type: ignore[attr-defined]
 
     def current_book(self) -> Book | None:
         return self.query_one(BookList).current
@@ -1165,7 +1239,7 @@ class MainScreen(BookActions):
         """The status line's name of what is searched: "💻 Code", "🐙 GitHub" (narrowed), "Wikipedia (en)"."""
         app = self.app
         assert isinstance(app, LecternApp)
-        tab = self.source if within == self.members else within[0]
+        tab = self.source if within in (self.members, images.usable(self.members)) else within[0]
         out = source_tabs.label(tab) if tab in source_tabs.CATEGORIES else f"{symbols.icon(tab)} {sources.NAMES.get(tab, tab)}".strip()
         if len(within) == 1 and within[0] in sources.WIKIS:
             out += f" ({app.wiki_language})"
@@ -1189,6 +1263,11 @@ class MainScreen(BookActions):
         except queries.QueryError as exc:
             self.sub_title = str(exc)
             return
+        if not images.usable(within):  # image sources switched off, or waiting for a key
+            self.query_one(BookList).show_message("These sources are switched off or need a key: Settings (,) › Images")
+            self.sub_title = f"{self._search_label(within)} · off"
+            return
+        within = images.usable(within)
         self._within = within
         if within == (sources.LIBRARY,) and query.kind == SHELF_KIND:
             self.show_shelf(query)
@@ -1486,6 +1565,7 @@ class MainScreen(BookActions):
     def switch_source(self, source: str) -> None:
         if source != self.source:
             self.source = source
+            self._set_grid()
             self._mix = []
             self.app.catalog.set_meta(source_tabs.LAST_KEY, self.source)  # type: ignore[attr-defined]
             self._trail.clear()
@@ -1605,7 +1685,7 @@ class MainScreen(BookActions):
     def leave_search_box(self) -> bool:
         if not self.query_one(Input).has_focus:
             return False
-        self.set_focus(self.query_one(BookList))
+        self.query_one(BookList).focus()
         return True
 
     def on_key(self, event) -> None:
@@ -1629,7 +1709,9 @@ class MainScreen(BookActions):
         app = self.app
         assert isinstance(app, LecternApp)
         self._request += 1
-        within = source_tabs.narrow(self.query_one("#query", Input).value, self.members)[0]
+        within = images.usable(source_tabs.narrow(self.query_one("#query", Input).value, self.members)[0])
+        if not within:
+            return
         self._within = within
         name = self._search_label(within)
         dice = "🎲 " if symbols.emoji() else ""
@@ -2925,7 +3007,7 @@ class ReaderScreen(Screen):
 # --------------------------------------------------------------------------
 
 
-class LecternApp(WorkspaceActions, BrowserActions, PlaygroundActions, MailActions, Interface, App[None]):
+class LecternApp(WorkspaceActions, BrowserActions, ImageActions, PlaygroundActions, MailActions, Interface, App[None]):
     TITLE = "Lectern"
     CSS = """
     Screen { layers: base leader; }
@@ -2977,6 +3059,7 @@ class LecternApp(WorkspaceActions, BrowserActions, PlaygroundActions, MailAction
         from lectern import newsdesk
 
         newsdesk.configure(self.catalog.get_meta)  # Settings › News; X joins News when it has a token
+        images.configure(self.catalog.get_meta)  # Settings › Images: sources switched off, 4chan's boards, keys
         fontpicker.on_start(self, self._write)
         self._apply_theme()
         self.push_screen(MainScreen())
@@ -3040,6 +3123,12 @@ class LecternApp(WorkspaceActions, BrowserActions, PlaygroundActions, MailAction
     # -- book actions ------------------------------------------------------
 
     def open_book(self, book: Book, paragraph: int | None = None) -> None:
+        picture = images.result_of(book)
+        if picture is not None:  # an image of the Images tab: the viewer, with its licence
+            from lectern import imageview
+
+            self.push_screen(imageview.ImageScreen(picture))
+            return
         listing = github.listing(book.key) if book.source == "github" else None
         if book.source == "github" and book.key.startswith("repo:") and isinstance(self.screen, MainScreen):
             # the list shows what is inside; its README entry is the text
@@ -3263,6 +3352,14 @@ class LecternApp(WorkspaceActions, BrowserActions, PlaygroundActions, MailAction
             self._write("".join(map(graphics.send, new)))
             self._redraw()
 
+    def forget_pictures(self, pictures: list[graphics.Picture]) -> None:
+        """Let the terminal free pictures no longer on the screen (they are sent again when they come back)."""
+        gone = list({picture.id: picture for picture in pictures if self._sent.get(picture.id) == picture}.values())
+        for picture in gone:
+            self._sent.pop(picture.id, None)
+        if gone:
+            self._write(graphics.forget(gone))
+
     def show_page_image(self, path: Path | None) -> None:
         self._page_image = path
         if self.background_mode == "page":
@@ -3434,6 +3531,7 @@ class LecternApp(WorkspaceActions, BrowserActions, PlaygroundActions, MailAction
         def done(value) -> None:
             if value is None:
                 self._pending_quote = None  # no note chosen: the quote waits no longer
+                self._pending_image = None
             else:
                 chosen(value)
 
@@ -3555,6 +3653,8 @@ class LecternApp(WorkspaceActions, BrowserActions, PlaygroundActions, MailAction
 
         if not section and isinstance(self.screen, MainScreen) and self.screen.source == sources.LIBRARY:
             section = "library"
+        if not section and isinstance(self.screen, MainScreen) and all(images.handles(m) for m in self.screen.members):
+            section = "images"
         self.push_screen(SettingsScreen(section), self._after_settings)
 
     def _after_settings(self, changed: bool | None = None) -> None:
@@ -3740,6 +3840,10 @@ class LecternApp(WorkspaceActions, BrowserActions, PlaygroundActions, MailAction
             pending, self._pending_quote = self._pending_quote, None
             self.notebook_path = path
             self.quote_to_notebook(*pending)
+            return
+        if self._pending_image is not None:  # the same for an image
+            self.notebook_path = path
+            self.insert_pending_image()
             return
         screen = self._notebook_screen()
         if screen is not None and screen.terminal.running:

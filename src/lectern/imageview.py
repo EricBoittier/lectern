@@ -1,6 +1,8 @@
 """Seeing an image: a link to one opens it on the screen, as kitty draws it.
 
-Elsewhere the picture is drawn in coloured half blocks.
+Elsewhere the picture is drawn in coloured half blocks. An image of the
+Images tab comes with its licence and attribution, and can be saved into the
+vault, put into the notebook's note or cited.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ from textual.strip import Strip
 from textual.widget import Widget
 from textual.widgets import Footer, Header, Static
 
-from lectern import graphics, net, paths, pictures, remote
+from lectern import graphics, images, net, paths, pictures, remote
 
 SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".tif", ".tiff")
 MAX_BYTES = 40_000_000
@@ -94,6 +96,16 @@ class Picture(Widget):
         self.path = path
         self._layout()
 
+    def on_unmount(self) -> None:
+        self._let_go()
+
+    def _let_go(self, keep: graphics.Picture | None = None) -> None:
+        """Let the terminal forget the picture shown before."""
+        old = self._picture
+        forget = getattr(self.app, "forget_pictures", None) if self.is_attached else None
+        if old is not None and old != keep and forget is not None:
+            forget([old])
+
     def on_resize(self) -> None:
         self._layout()
 
@@ -105,6 +117,7 @@ class Picture(Widget):
             if graphics.supported():
                 cell = graphics.cell_size(self.app.size.width, self.app.size.height)
                 picture = pictures.picture(self.path, cell, columns, rows)
+                self._let_go(picture)
                 send = getattr(self.app, "send_pictures", None)
                 if send:
                     send([picture])
@@ -130,30 +143,41 @@ class Picture(Widget):
 
 
 class ImageScreen(Screen):
-    """One image over the whole screen."""
+    """One image over the whole screen; an image of the Images tab with its licence and what can be done with it."""
 
     BINDINGS = [
         Binding("escape,q", "app.pop_screen", "Back"),
-        Binding("o", "browser", "Open in the browser"),
-        Binding("y", "copy", "Copy address"),
+        Binding("o", "browser", "Source page"),
+        Binding("y", "copy", "Copy URL"),
+        Binding("Y", "app.image_copy_attribution", "Copy attribution", show=False),
+        Binding("w", "app.image_save", "Save to vault"),
+        Binding("n", "app.image_insert", "Into the note"),
+        Binding("c", "app.image_cite", "Cite", show=False),
     ]
     DEFAULT_CSS = """
     ImageScreen #image-note { height: 1; color: $text-muted; padding: 0 1; }
+    ImageScreen #image-licence { height: auto; max-height: 3; padding: 0 1; }
     """
 
-    def __init__(self, location: str) -> None:
+    def __init__(self, location: str | images.ImageResult) -> None:
         super().__init__()
-        self.location = location
-        self.title = "🖼 " + (unquote(urlsplit(location).path).rsplit("/", 1)[-1] or location)[:80]
+        self.result = location if isinstance(location, images.ImageResult) else None
+        self.location = self.result.shown_url if self.result else location  # type: ignore[union-attr]
+        name = self.result.title if self.result else unquote(urlsplit(self.location).path).rsplit("/", 1)[-1] or self.location
+        self.title = "🖼 " + name[:80]
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
         yield Picture(id="image")
+        if self.result is not None:
+            symbol, words, style = images.mark(self.result)
+            line = Text.assemble((f"{symbol} {words}", style), ("  " + images.attribution(self.result), "dim"))
+            yield Static(line, id="image-licence")
         yield Static("⏳ loading…", id="image-note", markup=False)
         yield Footer()
 
     def on_mount(self) -> None:
-        path = local_file(self.location)
+        path = local_file(self.location) if self.location else None
         if path is not None:
             self._loaded(path)
         else:
@@ -162,9 +186,15 @@ class ImageScreen(Screen):
     @work(thread=True, exclusive=True)
     def load(self) -> None:
         try:
+            if self.result is not None and not self.location:  # the Internet Archive: its file is looked for now
+                self.result = images.resolve(self.result)
+                self.location = self.result.shown_url
             path = fetch(self.location)
         except Exception as exc:  # noqa: BLE001 - shown on the screen
-            self.app.call_from_thread(self._failed, net.describe(exc) if not isinstance(exc, ValueError) else str(exc))
+            why = str(exc) if isinstance(exc, ValueError) else net.describe(exc)
+            if self.result is not None and self.result.source == "chan" and "404" in why:
+                why = "the thread is gone (4chan's threads are short-lived)"
+            self.app.call_from_thread(self._failed, why)
             return
         self.app.call_from_thread(self._loaded, path)
 
@@ -176,7 +206,8 @@ class ImageScreen(Screen):
         except (ValueError, AttributeError):
             size = ""
         note = "" if graphics.supported() else " · drawn in characters (kitty shows the picture itself)"
-        self.query_one("#image-note", Static).update(Text(f"{size}{note} · o browser · y copy address · esc back"))
+        keys = " · w save · n into the note · y URL · Y attribution · c cite · o page" if self.result else " · o browser · y copy address"
+        self.query_one("#image-note", Static).update(Text(f"{size}{note}{keys} · esc back"))
 
     def _failed(self, why: str) -> None:
         self.query_one("#image-note", Static).update(Text(f"✗ could not show the image: {why}"))
@@ -184,12 +215,19 @@ class ImageScreen(Screen):
     def action_browser(self) -> None:
         from lectern import notes
 
-        target = self.location if "://" in self.location else Path(self.location).expanduser().as_uri()
+        if self.result is not None:
+            target = self.result.page_url or self.result.image_url
+        else:
+            target = self.location if "://" in self.location else Path(self.location).expanduser().as_uri()
         try:
             notes.open_url(target)
         except Exception as exc:  # noqa: BLE001
             self.app.notify(f"Could not open it: {exc}", severity="error")
 
     def action_copy(self) -> None:
+        if self.result is not None:
+            self.app.copy_to_clipboard(self.result.image_url or self.location)
+            self.app.notify("📋 image address copied", timeout=1.5)
+            return
         self.app.copy_to_clipboard(self.location)
         self.app.notify("📋 address copied", timeout=1.5)

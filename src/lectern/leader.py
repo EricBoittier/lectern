@@ -92,6 +92,15 @@ COMMON: Menu = {
         "b": ("browser bookmarks and history", "browser_bookmarks"),
         "t": ("open browser tabs", "browser_tabs"),
         "s": ("send this to the browser", "open_in_browser"),
+        "i": ("🖼 this image", {
+            "w": ("save to the vault", "image_save"),
+            "n": ("into the note", "image_insert"),
+            "y": ("copy its address", "image_copy_url"),
+            "Y": ("copy its credit", "image_copy_attribution"),
+            "o": ("its source page", "image_source_page"),
+            "c": ("cite it", "image_cite"),
+            "s": ("image sources and keys", "image_settings"),
+        }),
     }),
     "k": ("AI chats", {
         # shown once the assistants exist
@@ -214,7 +223,7 @@ READER_ALIASES: Menu = {
 }
 # Only in the lists of the main screen.
 _SOURCE_KEYS = {
-    "papers": "p", "code": "c", "news": "n", "reference": "r", "web": "o",
+    "papers": "p", "code": "c", "news": "n", "reference": "r", "web": "o", "images": "i",
     "gutenberg": "g", "wikipedia": "w", "wikisource": "s", "wikibooks": "b", "archive": "a", "arxiv": "x",
     "epmc": "e", "hn": "h", "github": "G", "hf": "H", "feeds": "f", "docs": "d", "library": "l", "mail": "m",
     "websearch": "W", "browser": "B",
@@ -264,6 +273,7 @@ OPTIONAL = {
     "source('library')", "source('mail')", "agenda", "playground", "playground_open", "playground_new", "playground_run", "try_this",
     # added by other parts of the app; drawn once their action exists
     "chat", "chat_pick", "quote_to_chat", "web_search", "browser_bookmarks", "browser_tabs", "open_in_browser",
+    "image_save", "image_insert", "image_copy_url", "image_copy_attribution", "image_source_page", "image_cite", "image_settings",
 }
 
 

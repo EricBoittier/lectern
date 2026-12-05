@@ -43,7 +43,7 @@ def book(source: str, key: str, title: str):
 def test_categories_group_sources_and_old_layouts_still_load():
     meta: dict[str, str] = {}
     get = lambda key, default="": meta.get(key, default)  # noqa: E731
-    assert [tab for tab, on in tabs.layout(get) if on and tab != "gutenberg"][:6] == ["library", "papers", "code", "news", "reference", "web"]
+    assert [tab for tab, on in tabs.layout(get) if on and tab != "gutenberg"][:7] == ["library", "papers", "code", "news", "reference", "images", "web"]
     every = {source for tab in tabs.all_tabs(get) for source in tabs.members(tab)}
     assert every == set(sources.SEARCHABLE)  # every source is reachable from some tab
     # a layout saved before categories: each source stands for its category, where it stood

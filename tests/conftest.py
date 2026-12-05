@@ -89,3 +89,13 @@ def no_real_browsers(tmp_path, monkeypatch):
     monkeypatch.setattr(browsers, "_cache", {})
     monkeypatch.setattr(websearch, "get_key", lambda engine: None)
     monkeypatch.setattr(websearch, "MIN_INTERVAL", 0.0)
+
+
+@pytest.fixture(autouse=True)
+def no_image_keys(monkeypatch):
+    """The image sources' keys are never looked for in the developer's keychain."""
+    from lectern import images
+
+    monkeypatch.setattr(images, "has_key", lambda source: False)
+    monkeypatch.setattr(images, "get_key", lambda source: None)
+    monkeypatch.setattr(images, "settings", images.Settings())

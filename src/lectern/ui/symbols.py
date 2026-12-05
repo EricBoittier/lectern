@@ -23,9 +23,14 @@ BADGES = {
     "docs": ("📘", "Doc"), "websearch": ("🔎", "Web"), "browser": ("🧭", "Brw"), "web": ("🔗", "URL"),
     "reddit": ("👽", "Rdt"), "bsky": ("🦋", "Bsk"), "mastodon": ("🐘", "Mst"), "lobsters": ("🦞", "Lob"),
     "lemmy": ("🐭", "Lmy"), "devto": ("🔧", "Dev"), "frontpages": ("🌍", "FP"), "x": ("🐦", "X"),
+    # images
+    "commons": ("📷", "Com"), "openverse": ("🔓", "OV"), "nasa": ("🚀", "NAS"), "met": ("🗽", "Met"),
+    "cleveland": ("🎭", "CMA"), "smithsonian": ("🦕", "SI"), "europeana": ("🏰", "EU"), "iaimages": ("🏺", "IAi"),
+    "chan": ("🍀", "4ch"), "deviantart": ("🎨", "DA"), "danbooru": ("🖌", "Dan"), "safebooru": ("🖌", "Sfb"),
+    "unsplash": ("📸", "Uns"), "pexels": ("🌅", "Pex"), "braveimages": ("🦁", "Brv"), "flickr": ("🌸", "Flk"),
 }
 # The tabs that group sources.
-CATEGORY_ICONS = {"papers": "📄", "code": "💻", "news": "📰", "reference": "📖", "web": "🌐"}
+CATEGORY_ICONS = {"papers": "📄", "code": "💻", "news": "📰", "reference": "📖", "images": "🖼", "web": "🌐"}
 # The top of the leader menu, by label.
 MENU_ICONS = {
     "find": "🔍", "jot a quick note": "📝", "notes": "📓", "cite": "❝", "open / web": "🌐", "AI chats": "🤖",

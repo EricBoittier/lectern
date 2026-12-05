@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import httpx
 
-from lectern import activity, browsers, docs, documents, feeds, github, gutenberg, holdings, htmltext, huggingface, mail, net, news, newsdesk, papers, remote, websearch
+from lectern import activity, browsers, docs, documents, feeds, github, gutenberg, holdings, htmltext, huggingface, images, mail, net, news, newsdesk, papers, remote, websearch
 from lectern import query as queries
 from lectern.catalog import Book
 from lectern.net import BookNotAvailable, Progress
@@ -43,7 +43,7 @@ SEARCHABLE = {
     GUTENBERG: "Gutenberg", **WIKIS, ARCHIVE: "Internet Archive",
     "arxiv": "arXiv", "epmc": "Europe PMC", "hn": "Hacker News", **newsdesk.NAMES, "github": "GitHub",
     "hf": "Hugging Face", FEEDS: "Feeds", MAIL: "Mail", "docs": "Docs", LIBRARY: holdings.NAME,
-    WEBSEARCH: websearch.NAME, BROWSER: browsers.NAME,
+    WEBSEARCH: websearch.NAME, BROWSER: browsers.NAME, **images.NAMES,
 }
 NAMES = {**SEARCHABLE, WEB: "Web"}
 # The filters each source understands; see query.unsupported.
@@ -62,9 +62,10 @@ SUPPORTED = {
     WEBSEARCH: ("exclusion",),
     BROWSER: ("dates", "sort", "fields", "exclusion"),
     **newsdesk.SUPPORTED,
+    **{source: ("exclusion",) for source in images.NAMES},
 }
 # Sources that have something to show without a query.
-ALWAYS_LISTED = {GUTENBERG, "hn", "github", "hf", FEEDS, "docs", MAIL, LIBRARY, BROWSER, *newsdesk.NAMES}
+ALWAYS_LISTED = {GUTENBERG, "hn", "github", "hf", FEEDS, "docs", MAIL, LIBRARY, BROWSER, *newsdesk.NAMES, *images.NAMES}
 # Sources whose long works are split into subpages (Dracula/Chapter 1, ...).
 SPLIT_WORKS = {"wikisource", "wikibooks"}
 
@@ -106,6 +107,8 @@ def search(
         return browsers.search(query, tick, warn)
     if source == WEBSEARCH:
         return websearch.search(query.raw, tick)
+    if images.handles(source):
+        return images.search(source, " ".join(query.words), tick, warn)
     if not query.words and not (source in ("arxiv", "epmc", ARCHIVE) and not query.empty) and source not in ALWAYS_LISTED:
         return []
     if source == "github":
@@ -246,6 +249,9 @@ def fetch(book: Book, dest: Path, progress: Progress | None = None) -> Path:
 
     if book.source == MAIL:
         return mail.save(book.key, dest, tick)
+    picture = images.result_of(book)
+    if picture is not None:  # an image read as a text: what is known of it
+        return net.write_atomic(dest, images.describe(picture).plain.encode("utf-8", "replace"))
     if book.source == LIBRARY:
         content = holdings.fetch_text(book.key, tick)
         if not content.strip():

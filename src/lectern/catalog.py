@@ -95,6 +95,11 @@ class Book:
 
     @property
     def url(self) -> str:
+        if self.bookshelves.startswith("img:"):  # an image of the Images tab: its page
+            from lectern import images
+
+            found = images.result_of(self)
+            return (found.page_url or found.image_url) if found else ""
         if self.source == "gutenberg":
             return f"https://www.gutenberg.org/ebooks/{self.id}"
         if self.source == "archive":

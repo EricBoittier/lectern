@@ -28,14 +28,14 @@ def shown(app) -> list[str]:
 
 
 def test_default_tabs_and_the_hidden_ones(monkeypatch):
-    monkeypatch.setattr(tabs, "DEFAULT_ORDER", ("library", "papers", "code", "news", "reference", "web", "mail"))
+    monkeypatch.setattr(tabs, "DEFAULT_ORDER", ("library", "papers", "code", "news", "reference", "images", "web", "mail"))
     monkeypatch.setattr(tabs, "DEFAULT_HIDDEN", ("gutenberg", "wikisource", "wikibooks", "archive"))
     meta: dict[str, str] = {}
 
     def get(key, default=""):
         return meta.get(key, default)
 
-    assert tabs.visible(get, has_mail=False)[:6] == ["library", "papers", "code", "news", "reference", "web"]
+    assert tabs.visible(get, has_mail=False)[:7] == ["library", "papers", "code", "news", "reference", "images", "web"]
     assert tabs.label("reference") == "📖 Reference" and tabs.name("wikipedia") == "Wiki"
     assert "mail" in tabs.visible(get, has_mail=True)
     hidden = [tab for tab, on in tabs.layout(get) if not on]
@@ -142,7 +142,7 @@ async def test_comma_always_opens_the_one_settings_screen(app):
         settings = app.screen
         assert isinstance(settings, SettingsScreen)
         names = [o.id for o in settings.query_one("#sections")._options]
-        assert names == ["notes", "library", "tabs", "symbols", "arxiv", "mail", "playground", "language", "news"]
+        assert names == ["notes", "library", "tabs", "symbols", "arxiv", "mail", "playground", "language", "news", "images"]
         field = settings.query_one("#arxiv-categories", Input)
         field.value = "cs.LG q-bio.NC"
         field.focus()

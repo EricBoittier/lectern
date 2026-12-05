@@ -22,6 +22,7 @@ from rich.cells import cell_len
 from textual import events
 from textual.widgets import Tabs
 
+from lectern.images import NAMES as IMAGE_SOURCES
 from lectern.ui import symbols
 
 # Category: its name and its sources, the first one first in merged lists.
@@ -30,6 +31,7 @@ CATEGORIES: dict[str, tuple[str, tuple[str, ...]]] = {
     "code": ("Code", ("github", "hf")),
     "news": ("News", ("feeds", "hn", "reddit", "lobsters", "bsky", "mastodon", "lemmy", "devto", "frontpages")),
     "reference": ("Reference", ("wikipedia", "docs")),
+    "images": ("Images", tuple(IMAGE_SOURCES)),
     "web": ("Web", ("websearch", "browser")),
 }
 # Shorter names, used when the full ones do not fit (in plain mode; emoji mode keeps the emoji alone).
@@ -39,7 +41,10 @@ SHORT = {
     "mail": "Mail", "library": "Library", "websearch": "Web", "browser": "Browser",
     "reddit": "Reddit", "lobsters": "Lobsters", "bsky": "Bsky", "mastodon": "Masto", "lemmy": "Lemmy", "devto": "dev.to",
     "frontpages": "Front", "x": "X",
-    "papers": "Papers", "code": "Code", "news": "News", "reference": "Ref", "web": "Web",
+    "papers": "Papers", "code": "Code", "news": "News", "reference": "Ref", "web": "Web", "images": "Img",
+    "commons": "Commons", "openverse": "OV", "nasa": "NASA", "met": "Met", "cleveland": "CMA", "smithsonian": "SI",
+    "europeana": "EU", "iaimages": "IA img", "chan": "4ch", "deviantart": "DA", "danbooru": "Dan", "safebooru": "Safe",
+    "unsplash": "Unspl", "pexels": "Pexels", "braveimages": "Brave", "flickr": "Flickr",
 }
 TAB_PADDING = 2  # a space each side
 
@@ -47,11 +52,11 @@ META_KEY = "tabs"
 SPLIT_KEY = "tabs_split"  # the categories shown as their sources
 LAST_KEY = "last_tab"  # the tab in front when the app last ended
 # The tabs shown, in order, until the reader chooses otherwise; Mail only once an account exists.
-DEFAULT_ORDER = ("library", "papers", "code", "news", "reference", "web", "mail")
+DEFAULT_ORDER = ("library", "papers", "code", "news", "reference", "images", "web", "mail")
 # Shown only when switched on in Settings › Tabs.
 DEFAULT_HIDDEN = ("gutenberg", "wikisource", "wikibooks", "archive")
 # Names in the tab bar that differ from the source's own.
-LABELS = {"wikipedia": "Wiki", "websearch": "Web"}
+LABELS = {"wikipedia": "Wiki", "websearch": "Web", "iaimages": "Archive images", "braveimages": "Brave images"}
 NEEDS_ACCOUNT = "mail"
 # What in: (or kind:) takes to narrow a tab to one source.
 ALIASES = {
@@ -64,6 +69,11 @@ ALIASES = {
     "reddit": "reddit", "bsky": "bsky", "bluesky": "bsky", "mastodon": "mastodon", "masto": "mastodon",
     "lobsters": "lobsters", "lemmy": "lemmy", "devto": "devto", "dev.to": "devto",
     "frontpages": "frontpages", "front": "frontpages", "x": "x", "twitter": "x",
+    "commons": "commons", "openverse": "openverse", "ov": "openverse", "nasa": "nasa", "met": "met",
+    "cleveland": "cleveland", "cma": "cleveland", "smithsonian": "smithsonian", "si": "smithsonian", "europeana": "europeana",
+    "iaimages": "iaimages", "iaimg": "iaimages", "4chan": "chan", "chan": "chan", "deviantart": "deviantart", "da": "deviantart",
+    "danbooru": "danbooru", "safebooru": "safebooru", "unsplash": "unsplash", "pexels": "pexels",
+    "braveimages": "braveimages", "flickr": "flickr",
 }
 _NARROW = re.compile(r"(?<!\S)(in|kind):(\S+)", re.I)
 

@@ -184,7 +184,8 @@ dates; use `era:` for when the author lived.
 - **Tabs are categories** — 📚 Library · 📄 Papers (arXiv + Europe PMC) · 💻 Code (GitHub +
   Hugging Face) · 📰 News (Feeds, Hacker News, Reddit, Lobsters, Bluesky, Mastodon, Lemmy,
   dev.to, Front pages) · 📖 Reference (Wikipedia, with Gutenberg's
-  books mixed in, + Docs) · 🌐 Web (web search + browser) · 📧 Mail, once there is an account.
+  books mixed in, + Docs) · 🖼 Images (see [Images](#images)) · 🌐 Web (web search + browser) ·
+  📧 Mail, once there is an account.
   A category searches its sources at once and shows each as it answers, a badge per row
   (📑 arXiv 🧬 PMC 🐙 GitHub 🤗 HF 📡 feed 🟧 HN 👽 Reddit 🦞 Lobsters 🦋 Bluesky 🐘 Mastodon
   🐭 Lemmy 🔧 dev.to 🌍 front pages 🐦 X W Wikipedia 📗 Gutenberg 📘 Docs 🔎 web 🧭 browser);
@@ -376,11 +377,38 @@ Program text is left alone.
 
 ## Images
 
-🖼 A link to an image opens it on the screen, fitted to the window: drawn by kitty's
-graphics, elsewhere in coloured half blocks. Images come from `ctrl+o` with an image
-address, from a click or `f` (in selection) on a link in a text, and from the links of
-a text (`space o`, links). A link that does not look like an image but serves one is
-shown too. `o` opens it in the browser, `y` copies its address, `esc` goes back.
+🖼 **The Images tab** (after 📖 Reference) searches open collections at once and shows
+thumbnails in a grid: drawn by kitty's graphics (and Ghostty's), elsewhere in coloured half
+blocks. Each cell has the source's badge, the title, a licence mark and the creator. Before a
+search it shows Commons' Picture of the Day and featured pictures, NASA's newest, highlights
+of The Met and Cleveland, new 4chan threads and popular fan art; `ctrl+r` picks at random.
+
+- 📷 Wikimedia Commons · 🔓 Openverse · 🚀 NASA · 🗽 The Met (public domain only) · 🎭 Cleveland
+  Museum of Art (CC0) · 🦕 Smithsonian (CC0; DEMO_KEY, or your api.data.gov key) · 🏰 Europeana
+  (open reuse only) · 🏺 Internet Archive images: no key needed.
+- Fan art, marked **© the artist, all rights reserved**: 🍀 4chan (worksafe boards only, from
+  its read-only API, one request a second; threads vanish, so do their images) · 🎨 DeviantArt
+  (non-adult only; its RSS, or its API with your app's `client_id:client_secret`) · 🖌 Danbooru
+  and Safebooru (`rating:general` in every query, and checked again on every post).
+- With a key of yours: 📸 Unsplash · 🌅 Pexels · 🌸 Flickr Commons · 🦁 Brave image search (web
+  search's Brave key). Keys go to the keychain (service `lectern-images`), never to a file.
+- Licences: ✓ free (public domain, CC0, CC BY, CC BY-SA) · ⚠ restricted (NC, ND, the Unsplash
+  and Pexels licences) · © all rights reserved · ? unknown, to be treated as reserved.
+- Grid keys: `h` `j` `k` `l` (or arrows) move, `enter` opens the image full-screen with its
+  licence and attribution, `p` the preview (a larger picture and the details). In the grid and
+  the viewer: `w` save into the vault's attachment folder (Obsidian's setting, else
+  `Attachments`), `n` put it into the notebook's note (`![[file]]` and an attribution line),
+  `y` copy its address, `Y` copy the attribution, `o` its page in the browser, `c` add it to
+  `references.bib` as `@misc`.
+- `in:commons`, `in:met`, `in:4chan`, `in:danbooru`… keep one source. Settings › Images (`,`
+  on the tab) switches sources on and off, chooses 4chan's boards and takes the keys.
+- Thumbnails are kept in the data folder (`thumbs`, at most 200 MB, the least used go first);
+  four download at once, those in view first.
+
+Any link to an image opens it on the screen too: from `ctrl+o` with an image address or a
+picture file's path, from a click or `f` (in selection) on a link in a text, and from the links
+of a text (`space o`, links). A link that does not look like an image but serves one is shown
+too. `o` opens it in the browser, `y` copies its address, `esc` goes back.
 
 ## Tables, captions and references
 

@@ -1,7 +1,7 @@
 """The one settings screen, opened with `,` from anywhere.
 
 A list of sections on the left, the section's fields on the right:
-Notes & vault, Library, Tabs, Symbols, arXiv, Mail, Playground, Wiki language, News sources.
+Notes & vault, Library, Tabs, Symbols, arXiv, Mail, Playground, Wiki language, News sources, Images.
 ``↑`` ``↓`` choose a section, ``enter`` or ``tab`` goes into it, ``enter`` in a
 field saves its section, ``esc`` closes.
 """
@@ -34,6 +34,7 @@ SECTIONS = {
     "playground": "Playground",
     "language": "Wiki language",
     "news": "News sources",
+    "images": "Images",
 }
 PLAYGROUND_KEY = "playground_folder"
 
@@ -202,6 +203,8 @@ class SettingsScreen(ModalScreen[bool]):
                         yield Input(app.wiki_language, id="wiki-language")  # type: ignore[attr-defined]
                     with VerticalScroll(id="news"):
                         yield from self._news_fields()
+                    with VerticalScroll(id="images"):
+                        yield from self._image_fields()
 
     def _news_fields(self) -> ComposeResult:
         from lectern import frontpages, social
@@ -223,6 +226,59 @@ class SettingsScreen(ModalScreen[bool]):
         yield Label("X API bearer token (optional: X is read only through its API)")
         yield Input(password=True, placeholder="kept in the keychain", id="news-x-token")
         yield Static("enter in a field saves. r/name in the search box keeps one subreddit.", classes="hint")
+
+    def _image_fields(self) -> ComposeResult:
+        from lectern import images
+
+        current = images.settings
+        yield Label("Images: the sources of the 🖼 Images tab", classes="heading")
+        for source, name in images.NAMES.items():
+            label = f"{symbols.badge(source)} {name}"
+            if source in images.KEYS:
+                label += "  (key ✓)" if source in current.keyed else "  (needs a key, below)"
+            elif source in images.FAN_ART:
+                label += "  (fan art: © the artists)"
+            yield Checkbox(label, source not in current.off, id=f"img-src-{source}")
+        yield Label("4chan boards (worksafe boards only; others are never asked for)")
+        yield Input(" ".join(current.boards), placeholder=" ".join(images.DEFAULT_BOARDS), id="img-boards")
+        for source, (account, env, where) in {**images.KEYS, **images.OPTIONAL_KEYS}.items():
+            if not account:
+                continue
+            yield Label(f"{images.NAMES[source]}: {where}" + (f" (or ${env})" if env else ""))
+            yield Input(password=True, placeholder="kept in the keychain", id=f"img-key-{source}")
+        yield Static("Brave images use web search's Brave key. enter in a field saves; space switches a source.", classes="hint")
+
+    def save_images(self, field: str = "") -> None:
+        from lectern import images
+
+        app = self.app
+        if field.startswith("img-key-"):
+            source = field.removeprefix("img-key-")
+            box = self.query_one(f"#{field}", Input)
+            if not box.value.strip():
+                return
+            try:
+                where = images.set_key(source, box.value)
+            except ValueError as exc:
+                app.notify(str(exc), severity="error")
+                return
+            box.value = ""
+            app.notify(f"{images.NAMES[source]}'s key is kept in {where}")
+            return
+        off = {source for source in images.NAMES if not self.query_one(f"#img-src-{source}", Checkbox).value}
+        boards = images.parse_boards(self.query_one("#img-boards", Input).value)
+        images.save_settings(app.catalog.set_meta, off, boards)  # type: ignore[attr-defined]
+        images.configure(app.catalog.get_meta)  # type: ignore[attr-defined]
+        found = getattr(app, "found", {})
+        for key in [key for key in found if key and any(images.handles(s) for s in (key[0] if isinstance(key[0], tuple) else (key[0],)))]:
+            del found[key]
+        app.notify("Image sources saved")
+
+    @on(Checkbox.Changed)
+    def _on_image_source(self, event: Checkbox.Changed) -> None:
+        if (event.checkbox.id or "").startswith("img-src-"):
+            event.stop()
+            self.save_images()
 
     def on_mount(self) -> None:
         sections = self.query_one("#sections", OptionList)
@@ -280,6 +336,8 @@ class SettingsScreen(ModalScreen[bool]):
             self.save_playground(event.value)
         elif field.startswith("news-"):
             self.save_news(field)
+        elif field.startswith("img-"):
+            self.save_images(field)
         elif field == "wiki-language":
             self.save_language(event.value)
 
