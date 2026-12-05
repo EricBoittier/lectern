@@ -100,7 +100,7 @@ class BookView(ScrollView):
         def __init__(self, paragraph: int, action: str) -> None:
             super().__init__()
             self.paragraph = paragraph
-            self.action = action  # "open", "bibtex" or "zotero"
+            self.action = action  # "open", "bibtex", "add", "zotero" or "menu"
 
     def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
@@ -1036,6 +1036,8 @@ class BookView(ScrollView):
             self.follow_citation()
         elif key == "z" and self.kinds.get(self.cursor[0]) == "entry":
             self.post_message(self.ReferenceAction(self.cursor[0], "zotero"))
+        elif key in ("plus", "+") and self.kinds.get(self.cursor[0]) == "entry":
+            self.post_message(self.ReferenceAction(self.cursor[0], "add"))
         elif key == "B" and self.kinds.get(self.cursor[0]) == "entry":
             self.post_message(self.ReferenceAction(self.cursor[0], "bibtex"))
         elif key == "b" and self._jumps:
@@ -1049,6 +1051,22 @@ class BookView(ScrollView):
             return  # A: the screen reads aloud from the selection
         event.stop()
         event.prevent_default()
+
+    def _click_reference(self, event: events.MouseUp) -> bool:
+        """A click on a citation marker goes to its entry; on an entry, offers what to do with it."""
+        position = self._mouse_position(event)
+        if position is None:
+            return False
+        para, offset = position
+        if self.kinds.get(para) == "entry":
+            self.post_message(self.ReferenceAction(para, "menu"))
+            return True
+        if not bibliography.marker_at(self.paras[para], offset):
+            return False
+        before, self.cursor = self.cursor, position
+        if not self.follow_citation():
+            self.cursor = before
+        return True
 
     def follow_citation(self) -> bool:
         """At a citation marker: go to its entry. At an entry: ask for its reference to be opened."""
@@ -1139,6 +1157,8 @@ class BookView(ScrollView):
                 if copied.strip():
                     self.app.copy_to_clipboard(copied)
                     self.notify(f"📋 copied {len(copied):,} characters", timeout=1.5)
+            if not self._dragged and not self.selecting and self._click_reference(event):
+                return
             if not self._dragged and self.selecting:  # a plain click cancels
                 self.stop_selecting()
             elif not self._dragged and self.ruler is not None:  # a click moves the ruler

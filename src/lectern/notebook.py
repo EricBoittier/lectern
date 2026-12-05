@@ -260,6 +260,36 @@ def cite(folder: Path, book: Book, accessed: str = "", zotero=SETTING) -> str:
     return key
 
 
+def _identity(reference: citation.Reference) -> str:
+    """What makes two references the same work: arXiv number, DOI, else title."""
+    if reference.arxiv:
+        return "arxiv:" + re.sub(r"v\d+$", "", reference.arxiv.lower())
+    if reference.doi:
+        return "doi:" + reference.doi.lower()
+    return "title:" + " ".join(re.findall(r"\w+", reference.title.lower()))
+
+
+_SAME = re.compile(r"^% lectern-ref: (.+)\n@\w+\{([^,\s]+),", re.M)
+
+
+def add_reference(folder: Path, reference: citation.Reference) -> tuple[str, bool]:
+    """Add a reference (from a text's bibliography, say) to the notebook's references.bib.
+
+    Returns its citation key and whether it was new; a reference already there
+    keeps its key.
+    """
+    bib = folder / BIB
+    content = bib.read_text(encoding="utf-8") if bib.exists() else ""
+    identity = _identity(reference)
+    for match in _SAME.finditer(content):
+        if match.group(1) == identity:
+            return match.group(2), False
+    key = citation.bibtex_key(reference, set(_KEY.findall(content)))
+    entry = f"% lectern-ref: {identity}\n{citation.bibtex(reference, key).strip()}\n"
+    net.write_atomic(bib, f"{content.rstrip()}\n\n{entry}".lstrip().encode("utf-8"))
+    return key, True
+
+
 def append(path: Path, lines: list[str]) -> None:
     """Add lines at the end of a note file."""
     content = path.read_text(encoding="utf-8") if path.exists() else ""

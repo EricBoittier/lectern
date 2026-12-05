@@ -850,6 +850,47 @@ class CalendarScreen(Screen):
         app.open_book(book, paragraph)
 
 
+class ReferenceMenu(ModalScreen[str | None]):
+    """What to do with one entry of a text's references."""
+
+    BINDINGS = [
+        Binding("escape,q", "dismiss(None)", "Close"),
+        Binding("o", "dismiss('open')", "Open"),
+        Binding("b,plus", "dismiss('add')", "Add to BibTeX"),
+        Binding("y", "dismiss('bibtex')", "Copy BibTeX"),
+        Binding("z", "dismiss('zotero')", "Zotero"),
+    ]
+    CHOICES = (("open", "🔗  o  open it"), ("add", "❝  b  add to references.bib"), ("bibtex", "📋  y  BibTeX"), ("zotero", "📚  z  send to Zotero"))
+
+    DEFAULT_CSS = """
+    ReferenceMenu { align: center middle; }
+    ReferenceMenu > Vertical { width: 64; max-width: 95%; height: auto; border: round $primary; background: $surface; padding: 0 1; }
+    ReferenceMenu OptionList { height: auto; border: none; }
+    ReferenceMenu .hint { color: $text-muted; }
+    """
+
+    def __init__(self, reference: citation.Reference) -> None:
+        super().__init__()
+        self.reference = reference
+
+    def compose(self) -> ComposeResult:
+        from lectern import bibliography
+
+        where = bibliography.target(self.reference) or "no DOI, arXiv number or address"
+        with Vertical():
+            yield Static(Text(self.reference.title or "(untitled)", style="bold"), markup=False)
+            yield Static(where, classes="hint", markup=False)
+            yield OptionList(*(Option(label) for _, label in self.CHOICES), id="reference-choices")
+
+    def on_mount(self) -> None:
+        self.query_one(OptionList).focus()
+
+    @on(OptionList.OptionSelected)
+    def _chosen(self, event: OptionList.OptionSelected) -> None:
+        event.stop()
+        self.dismiss(self.CHOICES[event.option_index][0])
+
+
 class BibtexScreen(ModalScreen[None]):
     """BibTeX entries, copied already; ``w`` writes them to a file."""
 
@@ -2731,6 +2772,22 @@ class ReaderScreen(Screen):
         app = self.app
         assert isinstance(app, LecternApp)
         reference = bibliography.from_entry(self.view.paras[message.paragraph])
+        if message.action == "menu":
+            def chosen(action: str | None) -> None:
+                if action:
+                    self.on_book_view_reference_action(BookView.ReferenceAction(message.paragraph, action))
+
+            app.push_screen(ReferenceMenu(reference), chosen)
+            return
+        if message.action == "add":
+            try:
+                key, new = notebook.add_reference(notebook.directory(app.notes), reference)
+            except OSError as exc:
+                app.notify(f"Could not write references.bib: {exc}", severity="error", timeout=8)
+                return
+            app.copy_to_clipboard(f"[@{key}]")
+            app.notify(f"❝ [@{key}] {'added to' if new else 'already in'} references.bib · key copied")
+            return
         if message.action == "open":
             target = bibliography.target(reference)
             if target:

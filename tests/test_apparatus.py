@@ -163,3 +163,62 @@ async def test_reader_draws_tables_and_follows_citations():
         assert app.actions == [(view.cursor[0], "open")]
         await pilot.press("b")
         assert view.cursor[0] == para
+
+
+def _cell_of(view, para: int, offset: int = 1) -> tuple[int, int]:
+    """Screen cell (x, y) showing a place of the text."""
+    view.centre((para, offset))
+    top = int(view.scroll_offset.y)
+    for y in range(view.size.height):
+        for x in range(view.size.width):
+            if view.position_at_cell(x, y + top) == (para, offset):  # content cells; clicks count from the edge
+                return x + view.content_region.x - view.region.x, y + view.content_region.y - view.region.y
+    raise AssertionError("not on screen")
+
+
+async def test_clicking_markers_and_entries():
+    paras = arxiv()
+    app = ViewApp(paras)
+    async with app.run_test(size=(80, 40)) as pilot:
+        view = app.query_one(BookView)
+        await pilot.pause()
+        entry = next(i for i, p in enumerate(paras) if p.startswith("[2] "))
+        x, y = _cell_of(view, entry, 4)
+        await pilot.click(BookView, offset=(x, y))
+        await pilot.pause()
+        assert app.actions[-1] == (entry, "menu")  # a click on an entry offers what to do with it
+        para = next(i for i, p in enumerate(paras) if p.startswith("Attention"))
+        x, y = _cell_of(view, para, paras[para].index("2]"))
+        await pilot.click(BookView, offset=(x, y))
+        await pilot.pause()
+        assert view.cursor is not None and view.cursor[0] == entry  # a click on [2] goes to its entry
+
+
+def test_adding_a_reference_to_the_bibliography_once(tmp_path):
+    from lectern import citation, notebook
+
+    paper = citation.Reference("preprint", "Attention Is All You Need", ("Vaswani, Ashish",), "2017", arxiv="1706.03762v7")
+    key, new = notebook.add_reference(tmp_path, paper)
+    assert new and key.startswith("vaswani2017")
+    again, new = notebook.add_reference(tmp_path, citation.Reference("preprint", "Attention is all you need", arxiv="1706.03762"))
+    assert (again, new) == (key, False)  # the same paper, another version: not added twice
+    other, new = notebook.add_reference(tmp_path, citation.Reference("article", "Another paper", ("Vaswani, Ashish",), "2017", doi="10.1/x"))
+    assert new and other != key
+    assert (tmp_path / notebook.BIB).read_text().count("@") == 2
+
+
+async def test_reference_menu_keys(catalog, tmp_path, monkeypatch):
+    from lectern import citation
+    from lectern.app import LecternApp, ReferenceMenu
+
+    monkeypatch.setenv("LECTERN_DATA", str(tmp_path))
+    app = LecternApp(db_path=tmp_path / "catalog.db")
+    paper = citation.Reference("preprint", "Attention Is All You Need", arxiv="1706.03762")
+    async with app.run_test(size=(100, 30)) as pilot:
+        for key, choice in (("o", "open"), ("b", "add"), ("y", "bibtex"), ("z", "zotero"), ("escape", None)):
+            got = []
+            app.push_screen(ReferenceMenu(paper), got.append)
+            await pilot.pause()
+            await pilot.press(key)
+            await pilot.pause()
+            assert got == [choice]

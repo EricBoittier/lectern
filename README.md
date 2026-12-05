@@ -389,8 +389,12 @@ with the label in bold, above the table they describe. Figures themselves are no
 References of Wikipedia, arXiv's HTML papers and Europe PMC become one paragraph per
 entry under REFERENCES, `[12] Authors (year). “Title.” Venue. doi:… · PMID:…`; Europe
 PMC's shorten long author lists (`Carlos WG, Dela Cruz CS, … et al.`). Citation markers
-in the text stay as they are, dimmed (Wikipedia's are now kept). See the keys above for
-going from a marker to its entry.
+in the text stay as they are, dimmed (Wikipedia's are now kept).
+
+🖱 Click a marker (`[12]`) to go to its entry, `b` to come back. Click an entry for:
+🔗 `o` open it (arXiv, else DOI, else URL) · ❝ `b` add it to the notebook's
+`references.bib` (once; its `[@key]` is copied) · 📋 `y` its BibTeX · 📚 `z` to Zotero.
+With the keyboard: `v`, move onto it, then `f` (follow or open), `+` (add), `B`, `z`.
 
 **Texts saved before this change** keep their old look until downloaded again with `r`
 (tables written as `a | b | c` are still drawn as tables). Downloading again changes the
