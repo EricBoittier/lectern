@@ -297,3 +297,35 @@ def test_terminal_pane_copies_what_the_mouse_selects():
     assert pane.selected_text() == "world\nsecond"
     pane._selected = ((5, 1), (0, 0))  # dragged backwards
     assert pane.selected_text() == "hello world\nsecond"
+
+
+async def test_a_long_paste_reaches_the_program_whole(tmp_path):
+    """A paste bigger than the terminal's buffer used to lose its end, and the editor then took esc as text."""
+    import sys
+
+    from textual.app import App
+
+    received = tmp_path / "received"
+    child = (
+        "import os, sys, tty; tty.setraw(0); data = b''\n"
+        "while not data.endswith(b'\\x1b[201~'):\n"
+        "    data += os.read(0, 65536)\n"
+        f"open({str(received)!r}, 'wb').write(data)\n"
+    )
+
+    class Pane(App):
+        def compose(self):
+            yield TerminalPane()
+
+    app = Pane()
+    async with app.run_test(size=(80, 24)) as pilot:
+        pane = app.query_one(TerminalPane)
+        pane.run([sys.executable, "-c", child])
+        await pilot.pause(0.5)
+        text = "a mirror is a wave reflector. " * 1700  # about 50 kB
+        pane.write(f"\x1b[200~{text}\x1b[201~".encode())
+        for _ in range(100):
+            if received.exists():
+                break
+            await pilot.pause(0.05)
+        assert received.read_bytes() == f"\x1b[200~{text}\x1b[201~".encode()

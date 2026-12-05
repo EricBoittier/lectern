@@ -108,6 +108,8 @@ class TerminalPane(Widget, can_focus=True):
         super().__init__(**kwargs)
         self.leave_with_ctrl_w = True
         self._window_key = False  # ctrl+w was pressed
+        self._outbox = bytearray()  # input the program has not taken yet
+        self._writing = False  # waiting for the terminal to take more
         self._drag: tuple[int, int] | None = None  # where a mouse drag began
         self._selected: tuple[tuple[int, int], tuple[int, int]] | None = None
         self._process: subprocess.Popen | None = None
@@ -193,11 +195,16 @@ class TerminalPane(Widget, can_focus=True):
         self._waiting = None
         fd, process = self._fd, self._process
         self._fd = self._process = None
+        self._outbox.clear()
         if fd is not None:
             try:
-                asyncio.get_running_loop().remove_reader(fd)
+                loop = asyncio.get_running_loop()
+                loop.remove_reader(fd)
+                if self._writing:
+                    loop.remove_writer(fd)
             except RuntimeError:
                 pass
+            self._writing = False
             os.close(fd)
         if process is not None:
             try:
@@ -213,12 +220,42 @@ class TerminalPane(Widget, can_focus=True):
         self.stop()
 
     def write(self, data: bytes) -> None:
-        if self._fd is None:
+        """Send bytes to the program, all of them and in order.
+
+        A terminal's input buffer is small (about 1 kB on macOS): what does not
+        fit now waits and goes when the program has read some. Dropping it would
+        lose, say, the end of a bracketed paste, and the editor would then take
+        every key after it, esc too, as pasted text.
+        """
+        if self._fd is None or not data:
             return
+        self._outbox += data
+        self._flush()
+
+    def _flush(self) -> None:
+        fd = self._fd
+        if fd is None:
+            self._outbox.clear()
+            return
+        while self._outbox:
+            try:
+                sent = os.write(fd, self._outbox)
+            except BlockingIOError:
+                break
+            except OSError:  # the program has gone
+                self._outbox.clear()
+                break
+            del self._outbox[:sent]
         try:
-            os.write(self._fd, data)
-        except (BlockingIOError, OSError):
-            pass
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        if self._outbox and not self._writing:
+            loop.add_writer(fd, self._flush)
+            self._writing = True
+        elif not self._outbox and self._writing:
+            loop.remove_writer(fd)
+            self._writing = False
 
     # -- size --------------------------------------------------------------
 
