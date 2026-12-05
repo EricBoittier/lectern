@@ -1,0 +1,271 @@
+"""What a source shows before anything is searched for.
+
+The start page mixes suggestions drawn from the reader's rabbit holes with
+what is popular or featured on the source today.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+
+import httpx
+from lxml import etree
+
+from lectern import docs, feeds, net, papers, remote, sources
+from lectern import query as queries
+from lectern.catalog import Book
+from lectern.remote import MAX_SEARCH_WAIT, Tick, make_book, no_tick
+
+MAX_TOPICS = 6
+PER_TOPIC = 4
+MAX_POPULAR = 40
+WORKERS = 3  # requests in flight at once, to stay polite
+WIKI_WORKERS = 1  # Wikimedia answers 429 to anonymous clients in a hurry
+
+GUTENBERG_OPDS = "https://www.gutenberg.org/ebooks/search.opds/"
+_ATOM = "{http://www.w3.org/2005/Atom}"
+_GUTENBERG_ID = re.compile(r"/ebooks/(\d+)\.opds$")
+# Categories of hand-picked works, by wiki and language.
+FEATURED_CATEGORIES = {
+    ("wikisource", "en"): "Category:Featured texts",
+    ("wikibooks", "en"): "Category:Featured books",
+}
+ARXIV_CATEGORIES = ("cs.LG", "cs.AI")
+# The label beside what a source lists without a query.
+DEFAULT_REASONS = {"hn": "front page", "github": "your feed", "hf": "daily papers", sources.FEEDS: "latest"}
+
+
+@dataclass(frozen=True)
+class Start:
+    books: list[Book] = field(default_factory=list)  # suggestions first, then popular ones
+    reasons: dict[int, str] = field(default_factory=dict)  # book id -> why it is listed
+
+
+Labelled = list[tuple[Book, str]]
+
+
+def first_page(
+    source: str,
+    topics: list[str],
+    language: str = "en",
+    tick: Tick = no_tick,
+    subscriptions: list[feeds.Feed] | None = None,
+    warn: Callable[[str], None] = lambda message: None,
+) -> Start:
+    """Suggestions for ``topics`` on ``source``, then its popular texts.
+
+    Blocking. ``tick`` is called while waiting and may raise to abandon the
+    page. A failing part is reported to ``warn`` and left out.
+    """
+    wanted = _topics(topics)
+    messages: list[str] = []  # collected from the workers, told in this thread
+    pool = ThreadPoolExecutor(WIKI_WORKERS if source in sources.WIKIS else WORKERS)
+    try:
+        popular = pool.submit(_popular, source, language, tick, subscriptions, messages.append)
+        found = [pool.submit(_topic_search, source, topic, language, tick, subscriptions, messages.append) for topic in wanted]
+        pending: set[Future] = {popular, *found}
+        while pending:
+            tick()
+            pending = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)[1]
+        tick()
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    results, failures = [], []
+    for topic, future in zip(wanted, found):
+        try:
+            results.append([(book, f"rabbit hole: {topic}") for book in future.result()])
+        except Exception as exc:  # noqa: BLE001 - one topic must not sink the page
+            failures.append((topic, exc))
+    if failures:
+        topic, exc = failures[0]
+        more = f" and {len(failures) - 1} more" if len(failures) > 1 else ""
+        messages.append(f"could not look up “{topic}”{more}: {net.describe(exc)}")
+    try:
+        featured = popular.result()[:MAX_POPULAR]
+    except Exception as exc:  # noqa: BLE001 - nor the popular part
+        featured = []
+        messages.append(f"could not list what is popular on {sources.NAMES.get(source, source)}: {net.describe(exc)}")
+    for message in dict.fromkeys(messages):
+        warn(message)
+    return _combine(_interleave(results, PER_TOPIC) + featured)
+
+
+def _topics(topics: list[str]) -> list[str]:
+    """Distinct, non-empty topics, at most MAX_TOPICS."""
+    seen: dict[str, str] = {}
+    for topic in topics:
+        topic = " ".join(topic.split())
+        if topic and _plain(topic) and topic.casefold() not in seen:
+            seen[topic.casefold()] = topic
+    return list(seen.values())[:MAX_TOPICS]
+
+
+def _plain(topic: str) -> str:
+    """The words of a topic, so that nothing in it reads as a filter."""
+    return " ".join(re.findall(r"\w+", topic))
+
+
+def _interleave(lists: list[Labelled], each: int) -> Labelled:
+    """Round-robin over ``lists``, up to ``each`` new books from each."""
+    out: Labelled = []
+    seen: set[int] = set()
+    positions = [0] * len(lists)
+    taken = [0] * len(lists)
+    progress = True
+    while progress:
+        progress = False
+        for index, items in enumerate(lists):
+            while taken[index] < each and positions[index] < len(items):
+                book, reason = items[positions[index]]
+                positions[index] += 1
+                if book.id not in seen:
+                    seen.add(book.id)
+                    out.append((book, reason))
+                    taken[index] += 1
+                    progress = True
+                    break
+    return out
+
+
+def _combine(items: Labelled) -> Start:
+    books: list[Book] = []
+    reasons: dict[int, str] = {}
+    for book, reason in items:
+        if book.id not in reasons:
+            books.append(book)
+            reasons[book.id] = reason
+    return Start(books, reasons)
+
+
+# -- suggestions -----------------------------------------------------------
+
+
+def _topic_search(
+    source: str, topic: str, language: str, tick: Tick, subscriptions: list[feeds.Feed] | None, warn: Callable[[str], None]
+) -> list[Book]:
+    words = _plain(topic)
+    if source == sources.GUTENBERG:
+        with net.client() as http:
+            return gutenberg_search(http, words, tick)
+    return sources.search(source, words, language, tick, subscriptions, warn)
+
+
+# -- popular and featured --------------------------------------------------
+
+
+def _popular(
+    source: str, language: str, tick: Tick, subscriptions: list[feeds.Feed] | None, warn: Callable[[str], None]
+) -> Labelled:
+    if source in DEFAULT_REASONS:
+        return [(book, DEFAULT_REASONS[source]) for book in sources.search(source, "", language, tick, subscriptions, warn)]
+    with net.client() as http:
+        if source == sources.GUTENBERG:
+            return [(book, "most downloaded") for book in gutenberg_search(http, "", tick, pages=2)]
+        if source in sources.WIKIS:
+            return wiki_featured(http, source, language, tick)
+        if source == sources.ARCHIVE:
+            return [(book, "most downloaded") for book in sources._search_archive(http, queries.parse(""), tick)]
+        if source == "arxiv":
+            lists = [
+                [(book, f"new in {category}") for book in papers.search_arxiv(http, f"subject:{category} sort:new", tick)]
+                for category in ARXIV_CATEGORIES
+            ]
+            return _interleave(lists, MAX_POPULAR)
+        if source == "epmc":
+            return [(book, "new, open access") for book in papers.search_epmc(http, "date:7d sort:new", tick)]
+    if source == "docs":
+        return [(book, "manual") for book in docs.listing()]
+    return []
+
+
+def gutenberg_search(http: httpx.Client, words: str, tick: Tick = no_tick, pages: int = 1) -> list[Book]:
+    """Gutenberg's own search; without words, the most downloaded books."""
+    params = {"query": words} if words else {"sort_order": "downloads"}
+    books: list[Book] = []
+    for page in range(pages):
+        if page:
+            params["start_index"] = str(len(books) + 1)
+        found = parse_opds(remote.get(http, GUTENBERG_OPDS, params, tick, MAX_SEARCH_WAIT).content)
+        books += found
+        if not found:
+            break
+    return books
+
+
+def parse_opds(data: bytes) -> list[Book]:
+    """The books of a Gutenberg OPDS search page."""
+    root = etree.fromstring(data, parser=etree.XMLParser(resolve_entities=False, no_network=True))
+    books = []
+    for entry in root.iter(f"{_ATOM}entry"):
+        match = _GUTENBERG_ID.search(entry.findtext(f"{_ATOM}id") or "")
+        if not match:  # such as "No records found."
+            continue
+        books.append(Book(
+            id=int(match.group(1)), title=(entry.findtext(f"{_ATOM}title") or "").strip(),
+            authors=(entry.findtext(f"{_ATOM}content") or "").strip(),
+            language="", subjects="", bookshelves="", issued="",
+        ))
+    return books
+
+
+def wiki_featured(http: httpx.Client, source: str, language: str, tick: Tick = no_tick, today: datetime | None = None) -> Labelled:
+    """Today's featured article, featured works and the most read pages."""
+    sources.wiki_api(source, language)  # checks the language
+    out: Labelled = []
+    category = FEATURED_CATEGORIES.get((source, language))
+    if category:
+        data = remote.get_json(
+            http, sources.wiki_api(source, language),
+            {
+                "action": "query", "format": "json", "formatversion": "2", "list": "categorymembers",
+                "cmtitle": category, "cmnamespace": "0", "cmsort": "timestamp", "cmdir": "desc", "cmlimit": "20",
+            },
+            tick, MAX_SEARCH_WAIT,
+        )
+        out += [(_wiki_book(source, language, page["title"]), "featured") for page in data.get("query", {}).get("categorymembers", [])]
+    feed = _featured_feed(http, source, language, tick, today or datetime.now(UTC))
+    if feed.get("tfa"):
+        out.append((_wiki_page_book(source, language, feed["tfa"]), "featured today"))
+    for page in feed.get("mostread", {}).get("articles", []):
+        title = page.get("title", "")
+        if (page.get("namespace") or {}).get("id", 0) != 0 or title in ("Main_Page", "-"):
+            continue
+        if source in sources.SPLIT_WORKS and "/" in title:  # a chapter; the work opens whole
+            continue
+        out.append((_wiki_page_book(source, language, page), "most read"))
+    return _alternate(out)
+
+
+def _alternate(items: Labelled) -> Labelled:
+    """The featured article, then featured works and most read pages in turn."""
+    head = [item for item in items if item[1] == "featured today"]
+    groups = [[item for item in items if item[1] == label] for label in ("featured", "most read")]
+    return head + _interleave(groups, MAX_POPULAR)
+
+
+def _featured_feed(http: httpx.Client, source: str, language: str, tick: Tick, today: datetime) -> dict:
+    """The REST feed for today, or yesterday if today's is not ready."""
+    for day in (today, today - timedelta(1)):
+        url = f"https://{language}.{source}.org/api/rest_v1/feed/featured/{day:%Y/%m/%d}"
+        try:
+            data = remote.get_json(http, url, None, tick, MAX_SEARCH_WAIT)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code not in (400, 404, 501):
+                raise
+            continue
+        if data.get("tfa") or data.get("mostread"):
+            return data
+    return {}
+
+
+def _wiki_book(source: str, language: str, title: str, description: str = "", summary: str = "") -> Book:
+    return make_book(source, f"{language}:{title}", title, subjects=description, language=language, summary=summary)
+
+
+def _wiki_page_book(source: str, language: str, page: dict) -> Book:
+    title = (page.get("titles") or {}).get("normalized") or page.get("normalizedtitle") or page.get("title", "").replace("_", " ")
+    return _wiki_book(source, language, title, page.get("description", ""), page.get("extract", ""))

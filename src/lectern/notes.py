@@ -64,6 +64,24 @@ def parse(content: str) -> dict[int, str]:
     return found
 
 
+def annotation_at(content: str, line: int) -> int | None:
+    """The id of the quote or note that line ``line`` (1-based) of a file is part of."""
+    region = _REGION.search(content)
+    if not region:
+        return None
+    offset = sum(len(text) + 1 for text in content.split("\n")[: line - 1])
+    if not region.start(1) <= offset < region.end(1):
+        return None
+    body, here = region.group(1), offset - region.start(1)
+    starts = [match.start() for match in _ITEM.finditer(body)]
+    begun = [start for start in starts if start <= here]
+    if not begun:
+        return None
+    anchor = _ANCHOR.search(body, begun[-1])
+    following = next((start for start in starts if start > begun[-1]), len(body))
+    return int(anchor.group(1)) if anchor and anchor.start() < following else None
+
+
 def update(content: str, items: list[Annotation]) -> str:
     """``content`` with the region replaced, or added if it is missing."""
     region = f"{BEGIN}\n{render(items)}{END}"

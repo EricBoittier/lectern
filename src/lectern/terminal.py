@@ -42,6 +42,9 @@ _KEYS = {
     "f8": "\x1b[19~", "f9": "\x1b[20~", "f10": "\x1b[21~", "f11": "\x1b[23~", "f12": "\x1b[24~", "shift+enter": "\r",
     "ctrl+left_square_bracket": "\x1b", "ctrl+right_square_bracket": "\x1d", "ctrl+backslash": "\x1c", "ctrl+underscore": "\x1f",
 }
+# Keys that leave the editor for the text.
+LEAVE = {"alt+h", "alt+left"}
+LEAVE_AFTER_CTRL_W = {"h", "ctrl+h", "left", "backspace"}  # terminals send ctrl+h as backspace
 _CURSOR = {"up": "A", "down": "B", "right": "C", "left": "D", "home": "H", "end": "F"}
 _MODIFIERS = {"shift": 1, "alt": 2, "ctrl": 4}
 _APPLICATION_CURSOR = 1 << 5  # how pyte stores private mode 1
@@ -103,6 +106,8 @@ class TerminalPane(Widget, can_focus=True):
 
     def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
+        self.leave_with_ctrl_w = True
+        self._window_key = False  # ctrl+w was pressed
         self._process: subprocess.Popen | None = None
         self._fd: int | None = None
         self._screen = _Screen(80, 24)
@@ -239,11 +244,26 @@ class TerminalPane(Widget, can_focus=True):
     # -- input -------------------------------------------------------------
 
     def press(self, key: str, character: str | None) -> None:
-        """Handle a key. The app calls this directly, so that no binding sees it."""
-        if key == "alt+h":
+        """Handle a key. The app calls this directly, so that no binding sees it.
+
+        ``alt+h`` (``˙`` when macOS's option key types characters) and Vim's
+        ``ctrl+w h`` go back to the text; ``ctrl+w`` before any other key is
+        passed on, so that the editor's own window commands still work.
+        """
+        application = _APPLICATION_CURSOR in self._screen.mode
+        if self._window_key:
+            self._window_key = False
+            if key in LEAVE_AFTER_CTRL_W:
+                self.post_message(self.FocusTextRequested())
+                return
+            self.write(key_bytes("ctrl+w", None))
+        elif key == "ctrl+w" and self.leave_with_ctrl_w:
+            self._window_key = True
+            return
+        if key in LEAVE or character == "˙":
             self.post_message(self.FocusTextRequested())
             return
-        self.write(key_bytes(key, character, _APPLICATION_CURSOR in self._screen.mode))
+        self.write(key_bytes(key, character, application))
 
     def on_paste(self, event: events.Paste) -> None:
         event.stop()

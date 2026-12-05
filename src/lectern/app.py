@@ -38,8 +38,8 @@ from textual.widgets.option_list import Option
 from textual.worker import get_current_worker
 
 from lectern import (
-    activity, aids, backdrop, code, documents, editor, feeds, font, github, graphics, gutenberg, leader, library, net, notes, pageimages, paths, preview, sources, text,
-    theme,
+    activity, aids, backdrop, citation, code, documents, editor, feeds, font, github, graphics, gutenberg, leader, library, net, notebook, notes,
+    pageimages, paths, preview, randoms, sources, starts, text, theme, zotero,
 )
 from lectern import query as queries
 from lectern.annotations import COLOURS, Annotation, Annotations, reanchor, span_text
@@ -442,6 +442,8 @@ class SettingsScreen(ModalScreen[bool]):
                 yield OptionList(*(Option(Text(str(path))) for path in self.vaults), id="vaults")
             yield Label("Folder inside the vault")
             yield Input(app.notes.folder, id="folder")
+            yield Label("Folder of the notebook (topic notes, opened with space n)")
+            yield Input(notebook.folder_name(app.notes), id="notebook-folder")
             yield Static("enter in a field saves, esc cancels", classes="hint")
 
     @on(OptionList.OptionSelected, "#vaults")
@@ -458,6 +460,10 @@ class SettingsScreen(ModalScreen[bool]):
         vault = self.query_one("#vault", Input).value.strip()
         try:
             app.notes.configure(Path(vault) if vault else None, self.query_one("#folder", Input).value)
+            folder = self.query_one("#notebook-folder", Input).value.strip()
+            if vault and not (Path(vault).expanduser().resolve() / folder).resolve().is_relative_to(Path(vault).expanduser().resolve()):
+                raise ValueError("the notebook folder must be inside the vault")
+            app.catalog.set_meta("notebook_folder", folder or notebook.DEFAULT_FOLDER)
         except (ValueError, OSError) as exc:
             app.notify(str(exc), severity="error")
             return
@@ -576,6 +582,123 @@ class OpenScreen(ModalScreen[str | None]):
         self.dismiss(event.value.strip() or None)
 
 
+class BibtexScreen(ModalScreen[None]):
+    """BibTeX entries, copied already; ``w`` writes them to a file."""
+
+    BINDINGS = [Binding("escape,q", "dismiss", "Close"), Binding("w", "write", "Save to file"), Binding("y", "copy", "Copy")]
+
+    DEFAULT_CSS = """
+    BibtexScreen { align: center middle; }
+    BibtexScreen > Vertical { width: 100; max-width: 95%; height: 85%; border: round $primary; background: $surface; padding: 0 1; }
+    BibtexScreen VerticalScroll { height: 1fr; }
+    BibtexScreen .hint { color: $text-muted; }
+    """
+
+    def __init__(self, title: str, content: str) -> None:
+        super().__init__()
+        self.heading = title
+        self.content = content
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Label(self.heading)
+            with VerticalScroll():
+                yield Static(self.content or "(nothing)", markup=False)
+            yield Static("copied · w save as .bib · y copy again · esc close", classes="hint")
+
+    def action_copy(self) -> None:
+        self.app.copy_to_clipboard(self.content)
+        self.app.notify("Copied")
+
+    def action_write(self) -> None:
+        app = self.app
+        assert isinstance(app, LecternApp)
+        folder = app._notebook_folder()
+        default = str((folder or Path.home()) / "lectern.bib")
+
+        def save(value: str | None) -> None:
+            if not value:
+                return
+            target = Path(value).expanduser()
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                net.write_atomic(target, self.content.encode("utf-8"))
+            except OSError as exc:
+                app.notify(f"Could not save: {exc}", severity="error", timeout=8)
+                return
+            app.notify(f"Saved {target}")
+
+        app.push_screen(OpenScreen("Save BibTeX as", "~/references.bib", default), save)
+
+
+class NotebookScreen(Screen):
+    """A note of the notebook in the editor, over the whole width.
+
+    Installed in the app while the editor runs, so that leaving it for a text
+    and coming back keeps the editor as it was.
+    """
+
+    DEFAULT_CSS = """
+    NotebookScreen TerminalPane { border-left: none; }
+    NotebookScreen #notebook-hint { height: 1; color: $text-muted; padding: 0 1; }
+    """
+
+    def __init__(self, path: Path) -> None:
+        super().__init__()
+        self.path = path
+        self.server = editor.server_path()
+        self.title = self._title(path)
+
+    @staticmethod
+    def _title(path: Path) -> str:
+        hole = path.parent.name if path.parent.name != path.stem else ""
+        return f"Notebook · {hole} › {path.stem}" if hole else f"Notebook · {path.stem}"
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield TerminalPane(id="notebook-editor")
+        yield Static(
+            "alt+h or ctrl+w h: back to the text · in a text, v then n quotes the selection here, space n q the paragraph",
+            id="notebook-hint", markup=False,
+        )
+
+    @property
+    def terminal(self) -> TerminalPane:
+        return self.query_one(TerminalPane)
+
+    def on_mount(self) -> None:
+        app = self.app
+        assert isinstance(app, LecternApp)
+        try:
+            self.terminal.run(editor.command(self.path, server=self.server))
+        except (OSError, ValueError) as exc:
+            app.notify(f"Could not open the editor: {exc}", severity="error", timeout=8)
+            self.call_after_refresh(app.close_notebook)
+            return
+        self.terminal.focus()
+
+    def on_screen_resume(self) -> None:
+        self.terminal.focus()
+
+    def open(self, path: Path) -> bool:
+        """Show another note in the running editor."""
+        if editor.edit_file(self.server, path):
+            self.path = path
+            self.title = self._title(path)
+            return True
+        return False
+
+    @on(TerminalPane.FocusTextRequested)
+    def _leave(self) -> None:
+        self.app.pop_screen()
+
+    @on(TerminalPane.Exited)
+    def _ended(self) -> None:
+        app = self.app
+        assert isinstance(app, LecternApp)
+        app.close_notebook()
+
+
 class FeedsScreen(Screen):
     """Manages feed subscriptions."""
 
@@ -667,6 +790,7 @@ class MainScreen(BookActions):
         Binding("b", "browse", "Browse"),
         Binding("s", "shelf", "Shelf"),
         Binding("r", "refresh", "Refresh catalogue"),
+        Binding("R", "random", "Random"),
         Binding("q", "app.quit", "Quit"),
     ]
 
@@ -724,11 +848,10 @@ class MainScreen(BookActions):
             name = sources.NAMES[self.source]
             if self.source in sources.WIKIS:
                 name += f" ({app.wiki_language})"
-            if query.empty and self.source not in sources.ALWAYS_LISTED:
-                self.query_one(BookList).set_books([])
-                self.sub_title = f"{name} — type a query and press enter"
-                return
             subscriptions = app.feeds.list()
+            if query.empty:
+                self.start_page(name, subscriptions)
+                return
             if self.source == sources.FEEDS and not subscriptions:
                 self.query_one(BookList).set_books([])
                 self.sub_title = f"{name} — no subscriptions yet; press f in the list to add one"
@@ -745,6 +868,10 @@ class MainScreen(BookActions):
             return
         books = app.catalog.search(query)
         self.sub_title = f"{app.catalog.count():,} books — newest first" if query.empty else f"{len(books)} results"
+        if query.empty:
+            self.query_one(BookList).set_books(books)  # while the start page loads
+            self.start_page("Gutenberg", [], keep=True)
+            return
         if not books and query.words:
             corrected = app.catalog.suggest(query)
             if corrected:
@@ -779,7 +906,56 @@ class MainScreen(BookActions):
         took = f" in {time.monotonic() - started:.1f} s"
         self.app.call_from_thread(self._show_online, request, books, f"{name} — {len(books)}{more} results{took}", key)
 
-    def _show_online(self, request: int, books: list[Book], status: str, key: tuple | None = None) -> None:
+    def start_page(self, name: str, subscriptions: list[feeds.Feed], keep: bool = False) -> None:
+        """What a tab shows before a search: the rabbit holes' finds, then what is popular."""
+        app = self.app
+        assert isinstance(app, LecternApp)
+        try:
+            topics = notebook.topics(notebook.directory(app.notes))
+        except OSError:
+            topics = []
+        key = (self.source, "", app.wiki_language, tuple(subscriptions), tuple(topics))
+        cached = app.found.get(key)
+        if cached and time.monotonic() - cached[0] < self.CACHE_SECONDS:
+            self._show_online(self._request, cached[1], f"{name} — start page", reasons=app.start_reasons.get(key, {}))
+            return
+        if not keep:
+            self.sub_title = f"{name} — loading…"
+            self.query_one(BookList).show_message(f"Loading {name}…")
+        self.load_start(self._request, self.source, topics, app.wiki_language, subscriptions, name, key, keep)
+
+    @work(thread=True, exclusive=True, group="search")
+    def load_start(
+        self, request: int, source: str, topics: list[str], language: str, subscriptions: list[feeds.Feed], name: str, key: tuple, keep: bool,
+    ) -> None:
+        worker = get_current_worker()
+
+        def tick() -> None:
+            if worker.is_cancelled:
+                raise net.Cancelled
+
+        def warn(message: str) -> None:
+            self.app.call_from_thread(self.app.notify, message, severity="warning", timeout=8)
+
+        try:
+            with self.app.activities.run(f"Loading {name}"):  # type: ignore[attr-defined]
+                start = starts.first_page(source, topics, language, tick, subscriptions, warn)
+        except net.Cancelled:
+            return
+        except Exception as exc:
+            if not keep:
+                self.app.call_from_thread(self._show_online, request, [], f"{name} — failed: {net.describe(exc)}")
+            return
+        if keep and not start.books:
+            return
+        found = sum(1 for book in start.books if start.reasons.get(book.id, "").startswith("rabbit hole"))
+        status = f"{name} — {found} from your rabbit holes, then {len(start.books) - found} popular" if topics else f"{name} — popular"
+        self.app.start_reasons[key] = start.reasons  # type: ignore[attr-defined]
+        self.app.call_from_thread(self._show_online, request, start.books, status, key, start.reasons)
+
+    def _show_online(
+        self, request: int, books: list[Book], status: str, key: tuple | None = None, reasons: dict[int, str] | None = None,
+    ) -> None:
         if key:
             found = self.app.found  # type: ignore[attr-defined]
             found[key] = (time.monotonic(), books)
@@ -787,7 +963,7 @@ class MainScreen(BookActions):
                 del found[next(iter(found))]
         if request == self._request and self.is_attached:
             results = self.query_one(BookList)
-            results.set_books(books)
+            results.set_books(books, reasons)
             if not books:
                 results.show_message("Nothing found" if "failed" not in status else "The search failed; enter in the search box tries again")
             self.sub_title = status
@@ -904,6 +1080,41 @@ class MainScreen(BookActions):
     @on(OptionList.OptionSelected)
     def _on_selected(self, event: OptionList.OptionSelected) -> None:
         self.action_open()
+
+    def action_random(self) -> None:
+        """A few random texts of this tab's index."""
+        app = self.app
+        assert isinstance(app, LecternApp)
+        self._request += 1
+        name = sources.NAMES.get(self.source, self.source)
+        if self.source == sources.GUTENBERG:
+            books = randoms.random_gutenberg(app.catalog)
+            self._show_online(self._request, books, f"{name} — {len(books)} at random (R for more)")
+            return
+        self.sub_title = f"{name} — picking at random…"
+        self.query_one(BookList).show_message(f"Picking from {name} at random…")
+        self.load_random(self._request, self.source, app.wiki_language, app.feeds.list(), name)
+
+    @work(thread=True, exclusive=True, group="search")
+    def load_random(self, request: int, source: str, language: str, subscriptions: list[feeds.Feed], name: str) -> None:
+        worker = get_current_worker()
+
+        def tick() -> None:
+            if worker.is_cancelled:
+                raise net.Cancelled
+
+        def warn(message: str) -> None:
+            self.app.call_from_thread(self.app.notify, message, severity="warning", timeout=8)
+
+        try:
+            with self.app.activities.run(f"Picking from {name}"):  # type: ignore[attr-defined]
+                books = randoms.random_books(source, 10, language, tick, subscriptions, warn)
+        except net.Cancelled:
+            return
+        except Exception as exc:
+            self.app.call_from_thread(self._show_online, request, [], f"{name} — random failed: {net.describe(exc)}")
+            return
+        self.app.call_from_thread(self._show_online, request, books, f"{name} — {len(books)} at random (R for more)")
 
     def action_search(self) -> None:
         inp = self.query_one(Input)
@@ -1114,6 +1325,7 @@ class ReaderScreen(Screen):
         self.language = ""  # of program text
         self._note_stamp: float | None = None  # when the file in the side editor last changed
         self._note_path: Path | None = None
+        self._editor_server: Path | None = None  # where the Neovim beside the text listens
         self.page_images: list[pageimages.PageImage] = []
         self._image_index: int | None = None
         self._image_pinned = False
@@ -1484,6 +1696,9 @@ class ReaderScreen(Screen):
             self.app.copy_to_clipboard(event.quote)
             self.notify(f"Copied {len(event.quote):,} characters")
             return
+        if event.action == "notebook":
+            self.quote_to_notebook(self._annotate(event.start, event.end, event.quote))
+            return
         item = self._annotate(event.start, event.end, event.quote, event.colour if event.action == "highlight" else "")
         if event.action == "note":
             self.panel.edit(item)
@@ -1662,13 +1877,14 @@ class ReaderScreen(Screen):
         assert isinstance(app, LecternApp)
         if not app.edit_outside(path):
             self.panel.hide()
+            self._editor_server = None if readonly else editor.server_path()
             try:
-                self.terminal.run(editor.command(path, line, readonly))
+                self.terminal.run(editor.command(path, line, readonly, self._editor_server))
             except (OSError, ValueError) as exc:
                 self.notify(f"Could not open the editor: {exc}", severity="error", timeout=8)
                 return
             self.terminal.focus()
-            self.notify("alt+h goes back to the text, e to the editor", timeout=3)
+            self.notify("alt+h or ctrl+w h: back to the text, at the quote under the cursor; e: to the editor", timeout=4)
         if not readonly:
             self._note_path, self._note_stamp = path, self._stamp(path)
             if self._watcher is None:
@@ -1699,6 +1915,57 @@ class ReaderScreen(Screen):
     @on(TerminalPane.FocusTextRequested)
     def _on_focus_text(self) -> None:
         self.view.focus()
+        self._jump_to_cursor_quote()
+
+    def _jump_to_cursor_quote(self) -> None:
+        """Show the passage whose quote the editor's cursor is in."""
+        path, server = self._note_path, self._editor_server
+        if path is None or server is None:
+            return
+        line = editor.cursor_line(server, path)
+        if line is None:
+            return
+        try:
+            found = notes.annotation_at(path.read_text(encoding="utf-8"), line)
+        except OSError:
+            return
+        self._pull_notes()  # the editor may have saved just now
+        item = next((item for item in self.highlights if item.id == found), None)
+        if item is not None:
+            self.view.scroll_to_position((item.paragraph, item.start))
+
+    # -- the notebook ------------------------------------------------------
+
+    def quote_to_notebook(self, item: Annotation) -> None:
+        app = self.app
+        assert isinstance(app, LecternApp)
+        note_file = self._note_file()  # the highlight is in it now, with its block id
+        app.quote_to_notebook(self.book, item, note_file)
+
+    def action_quote_paragraph(self) -> None:
+        """Quote the selection, else the paragraph at the top of the page, into the notebook."""
+        if not self.loaded or not self.view.paras:
+            return
+        selection = self.view.selection if self.view.anchor else None
+        if selection:
+            start, end = selection
+            self.view.stop_selecting()
+        else:
+            para = self.view.top_paragraph
+            start, end = (para, 0), (para, len(self.view.paras[para]))
+        quote = span_text(self.view.paras, start, end)
+        if quote.strip():
+            self.quote_to_notebook(self._annotate(start, end, quote))
+
+    def action_cite_text(self) -> None:
+        app = self.app
+        assert isinstance(app, LecternApp)
+        app.cite_books([self.book], f"BibTeX for “{self.book.short_title}”")
+
+    def action_zotero_text(self) -> None:
+        app = self.app
+        assert isinstance(app, LecternApp)
+        app.send_to_zotero([self.book])
 
     def action_obsidian(self) -> None:
         app = self.app
@@ -1843,6 +2110,8 @@ class LecternApp(App[None]):
         self._backdrop_timer: Timer | None = None
         self._page_image: Path | None = None
         self._last_picker: tuple[Callable[[str], None], str] | None = None
+        self.notebook_path: Path | None = None  # the note quotes go to
+        self.start_reasons: dict[tuple, dict[int, str]] = {}  # why a start page lists a text
 
     def on_mount(self) -> None:
         self._apply_theme()
@@ -2339,7 +2608,7 @@ class LecternApp(App[None]):
         parent = editor.parent_command(path)
         try:
             if parent:
-                subprocess.run(parent, check=True, capture_output=True, timeout=10)
+                subprocess.run(parent, stdin=subprocess.DEVNULL, check=True, capture_output=True, timeout=10)
                 return True
             if editor.has_own_window(path):
                 subprocess.Popen(editor.command(path), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -2348,6 +2617,248 @@ class LecternApp(App[None]):
             self.notify(f"Could not open the editor: {exc}", severity="error", timeout=8)
             return True
         return False
+
+    # -- the notebook ------------------------------------------------------
+
+    def _notebook_screen(self) -> NotebookScreen | None:
+        try:
+            screen = self.get_screen("notebook")
+        except KeyError:
+            return None
+        return screen if isinstance(screen, NotebookScreen) else None
+
+    def _notebook_folder(self) -> Path | None:
+        try:
+            return notebook.directory(self.notes)
+        except OSError as exc:
+            self.notify(f"Could not use the notebook folder: {exc}", severity="error", timeout=8)
+            return None
+
+    def action_notebook(self) -> None:
+        """Back to the note being edited, else choose one."""
+        screen = self._notebook_screen()
+        if screen is None:
+            self.action_notebook_pick()
+        elif self.screen is not screen:
+            self.push_screen("notebook")
+
+    def action_notebook_pick(self, initial: str = "") -> None:
+        """Choose a rabbit hole or a note in one, or start a rabbit hole."""
+        folder = self._notebook_folder()
+        if folder is None:
+            return
+        holes = notebook.holes(folder)
+        items = []
+        for hole in holes:
+            inside = notebook.notes_in(hole)
+            items.append(Item(Text.assemble(("▸ ", "bold"), (hole.name, "bold"), (f"  {len(inside)} notes", "dim")), hole.name, ("hole", hole)))
+            items += [
+                Item(Text.assemble((f"  {hole.name} › ", "dim"), note.stem), f"{hole.name} {note.stem}", note) for note in inside
+            ]
+        items += [Item(Text.assemble(note.stem, ("  loose", "dim")), note.stem, note) for note in notebook.loose(folder)]
+
+        def find(prompt: str, tick) -> list[Item]:
+            found = fuzzy(items)(prompt, tick)
+            name = prompt.strip()
+            if name and not any(hole.name.lower() == name.lower() for hole in holes):
+                found.append(Item(Text.assemble(("+ new rabbit hole: ", "bold"), name), name, ("new-hole", name)))
+            return found
+
+        self._pick(
+            self.action_notebook_pick, f"Rabbit holes · {folder}", find, self._notebook_preview, self._notebook_chosen, initial,
+            "a rabbit hole or a note; a new name starts a rabbit hole",
+        )
+
+    def _notebook_preview(self, value) -> Text:
+        if isinstance(value, tuple):
+            kind, target = value[0], value[-1]
+            if kind == "hole":
+                inside = notebook.notes_in(target)
+                return Text("\n".join([target.name, "", *(note.stem for note in inside)] or ["(no notes yet)"]))
+            return Text(f"Start “{target}”" if kind == "new-hole" else f"A new note “{target}”", style="dim")
+        try:
+            return Text(value.read_text(encoding="utf-8")[:20_000])
+        except OSError as exc:
+            return Text(str(exc))
+
+    def _notebook_chosen(self, value) -> None:
+        folder = self._notebook_folder()
+        if folder is None:
+            return
+        try:
+            if isinstance(value, Path):
+                self.open_notebook(value)
+            elif value[0] == "new-hole":
+                self.pick_in_hole(notebook.create_hole(folder, value[1], self.notes.vault))
+            elif value[0] == "hole":
+                notebook.refresh_index(value[1], self.notes.vault)  # notes made in Obsidian meanwhile
+                self.pick_in_hole(value[1])
+            elif value[0] == "new-note":
+                self.open_notebook(notebook.create(folder, value[2], value[1], self.notes.vault))
+        except OSError as exc:
+            self.notify(f"Could not use the notebook: {exc}", severity="error", timeout=8)
+
+    def action_notebook_hole(self) -> None:
+        """The notes of the rabbit hole of the note being edited."""
+        folder = self._notebook_folder()
+        hole = notebook.hole_of(folder, self.notebook_path) if folder and self.notebook_path else None
+        if hole is None:
+            self.action_notebook_pick()
+        else:
+            self.pick_in_hole(hole)
+
+    def pick_in_hole(self, hole: Path, initial: str = "") -> None:
+        """Choose a note of a rabbit hole, its index, or name a new note."""
+        inside = notebook.notes_in(hole)
+        items = [Item(Text.assemble(("Index", "bold"), ("  the map of this rabbit hole", "dim")), f"index {hole.name}", notebook.index(hole))]
+        items += [Item(Text(note.relative_to(hole).with_suffix("").as_posix()), note.stem, note) for note in inside]
+
+        def find(prompt: str, tick) -> list[Item]:
+            found = fuzzy(items)(prompt, tick)
+            title = prompt.strip()
+            if title and not any(note.stem.lower() == title.lower() for note in inside):
+                found.append(Item(Text.assemble(("+ new note: ", "bold"), title), title, ("new-note", hole, title)))
+            return found
+
+        self._pick(
+            lambda prompt: self.pick_in_hole(hole, prompt), f"Rabbit hole · {hole.name}", find, self._notebook_preview,
+            self._notebook_chosen, initial, "a note, or a title for a new one",
+        )
+
+    def open_notebook(self, value: Path | str) -> None:
+        folder = self._notebook_folder()
+        if folder is None:
+            return
+        try:
+            path = notebook.create(folder, value) if isinstance(value, str) else value
+        except OSError as exc:
+            self.notify(f"Could not make the note: {exc}", severity="error", timeout=8)
+            return
+        screen = self._notebook_screen()
+        if screen is not None and screen.terminal.running:
+            if screen.path != path and not screen.open(path):
+                self.notify("The notebook's editor is busy; save or close its note first", severity="warning")
+                return
+        else:
+            if screen is not None:
+                self.uninstall_screen("notebook")
+            if self.edit_outside(path):  # the Neovim around the app, or a windowed editor
+                self.notebook_path = path
+                return
+            screen = NotebookScreen(path)
+            self.install_screen(screen, "notebook")
+        self.notebook_path = path
+        if self.screen is not screen:
+            self.push_screen("notebook")
+
+    def close_notebook(self) -> None:
+        screen = self._notebook_screen()
+        if screen is None:
+            return
+        if self.screen is screen:
+            self.pop_screen()
+        if screen not in self.screen_stack:
+            self.uninstall_screen("notebook")
+
+    def quote_to_notebook(self, book: Book, item: Annotation, note_file: Path | None) -> None:
+        """Add a quote to the note last opened in the notebook."""
+        path = self.notebook_path
+        if path is None or not path.exists():
+            self.notify("Choose a note of the notebook first, then quote again")
+            self.action_notebook_pick()
+            return
+        folder = self._notebook_folder()
+        if folder is None:
+            return
+        try:
+            key = notebook.cite(folder, book, datetime.now(UTC).date().isoformat())
+        except (OSError, NotImplementedError) as exc:
+            self.notify(f"No citation: {exc}", severity="warning")
+            key = ""
+        source = notebook.link(note_file, self.notes.vault, f"gt-{item.id}", book.short_title) if note_file else book.short_title
+        lines = notebook.quote_block(item.quote, source, item.paragraph, key)
+        screen = self._notebook_screen()
+        try:
+            if not (screen and screen.terminal.running and screen.path == path and editor.append_lines(screen.server, path, lines)):
+                notebook.append(path, lines)
+        except OSError as exc:
+            self.notify(f"Could not add the quote: {exc}", severity="error", timeout=8)
+            return
+        self.notify(f"Quoted in “{path.stem}”")
+
+    # -- citations and Zotero ----------------------------------------------
+
+    def _references(self, books: list[Book]) -> list[citation.Reference]:
+        return [citation.from_book(book) for book in books]
+
+    def cite_books(self, books: list[Book], title: str) -> None:
+        """Show BibTeX for texts, copy it, and offer to save it."""
+        try:
+            text_ = citation.bibliography(self._references(books))
+        except Exception as exc:
+            self.notify(f"Could not make BibTeX: {exc}", severity="error", timeout=8)
+            return
+        self.copy_to_clipboard(text_)
+        self.push_screen(BibtexScreen(title, text_))
+
+    def _all_books(self) -> list[Book]:
+        """Every text on the shelf, read, or with notes, once each."""
+        seen: dict[int, Book] = {}
+        for book in [*[entry.book for entry in self.shelf.list()], *self.history.recent(10_000)]:
+            seen.setdefault(book.id, book)
+        for hit in library.all_notes(self.annotations, self.catalog):
+            seen.setdefault(hit.book.id, hit.book)
+        return list(seen.values())
+
+    def action_cite_all(self) -> None:
+        self.cite_books(self._all_books(), "BibTeX for every text on the shelf, read or annotated")
+
+    def action_cite_shelf(self) -> None:
+        self.cite_books([entry.book for entry in self.shelf.list()], "BibTeX for the shelf")
+
+    def action_zotero_all(self) -> None:
+        self.send_to_zotero([entry.book for entry in self.shelf.list()])
+
+    @work(thread=True, group="zotero")
+    def send_to_zotero(self, books: list[Book]) -> None:
+        if not books:
+            self.call_from_thread(self.notify, "Nothing to send")
+            return
+        try:
+            with self.activities.run(f"Sending {len(books)} to Zotero"):
+                if not zotero.running():
+                    self.call_from_thread(
+                        self.notify, "Zotero is not running (or its connector is off): start Zotero desktop", severity="warning", timeout=8,
+                    )
+                    return
+                zotero.save(self._references(books))
+        except Exception as exc:
+            self.call_from_thread(self.notify, f"Zotero: {net.describe(exc)}", severity="error", timeout=8)
+            return
+        self.call_from_thread(self.notify, f"Added {len(books)} to Zotero" if len(books) > 1 else f"Added “{books[0].short_title}” to Zotero")
+
+    def action_zotero_search(self, initial: str = "") -> None:
+        """Find an item of the Zotero library and read it."""
+
+        def find(prompt: str, tick) -> list[Item]:
+            if len(prompt.strip()) < 2:
+                return []
+            return [
+                Item(Text.assemble(ref.title, (f" — {'; '.join(ref.authors[:3])} {ref.year}", "dim")), ref.title, ref)
+                for ref in zotero.search(prompt.strip())
+            ]
+
+        def show(ref: citation.Reference) -> Text:
+            return Text.assemble((ref.title, "bold"), f"\n{'; '.join(ref.authors)}\n{ref.year}\n\n{ref.doi or ref.url}")
+
+        def chosen(ref: citation.Reference) -> None:
+            where = ref.arxiv or ref.doi or ref.url
+            if where:
+                self.open_location(where)
+            else:
+                self.notify("That item has no DOI, arXiv number or URL to read")
+
+        self._pick(self.action_zotero_search, "Zotero library", find, show, chosen, initial, "words of title, author, year…")
 
     def keep(self, book: Book) -> None:
         """Shelve a book that has notes, without further ado."""

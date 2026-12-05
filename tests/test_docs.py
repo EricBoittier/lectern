@@ -1,0 +1,377 @@
+import json
+import random
+import time
+import zlib
+
+import httpx
+import pytest
+
+from lectern import docs
+from lectern.net import BookNotAvailable
+
+INVENTORY = b"# Sphinx inventory version 2\n# Project: Python\n# Version: 3.15\n# The remainder of this file is compressed using zlib.\n" + zlib.compress(
+    "\n".join([
+        "str.split py:method 1 library/stdtypes.html#$ -",
+        "str.splitlines py:method 1 library/stdtypes.html#$ -",
+        "zip py:function 1 library/functions.html#$ -",
+        "library/functions std:doc -1 library/functions.html Built-in Functions",
+        "tutorial/index std:doc -1 tutorial/index.html The Python Tutorial",
+        "PyObject_Call c:function 1 c-api/call.html#c.$ -",
+        "a-label std:label -1 library/x.html#a-label A label",
+    ]).encode()
+)
+RUST_ALL = """<h1>List of all items</h1>
+<h3 id="structs">Structs</h3><ul class="all-items"><li><a href="vec/struct.Vec.html">vec::Vec</a></li>
+<li><a href="str/struct.Split.html">str::Split</a></li></ul>
+<h3 id="macros">Macros</h3><ul class="all-items"><li><a href="macro.vec.html">vec</a></li></ul>
+<h3 id="primitives">Primitive Types</h3><ul class="all-items"><li><a href="primitive.str.html">str</a></li></ul>"""
+MDBOOK_TOC = """<html><body><ol class="chapter"><li><a href="title-page.html">The Rust Programming Language</a></li>
+<li><a href="ch04-01-what-is-ownership.html"><strong aria-hidden="true">4.1.</strong> What is Ownership?</a></li>
+<li><a href="https://example.com/">elsewhere</a></li><li><a href="#top">top</a></li></ol></body></html>"""
+CPP_SYMBOLS = """<a href="/cpp/container/vector" title="cpp/container/vector"><tt>vector</tt></a>
+<a href="/cpp/numeric/math/abs" title="cpp/numeric/math/abs"><tt>abs&lt;&gt;()</tt></a>
+<a href="/cpp/io/c/fprintf" title="cpp/io/c/fprintf"><tt>printf()</tt></a>"""
+C_SYMBOLS = """<a href="/c/io/fprintf" title="c/io/fprintf"><tt>snprintf()</tt></a>
+<a href="/c/io/fprintf" title="c/io/fprintf"><tt>printf()</tt></a>"""
+GUIDELINES = """# <a name="main"></a>C++ Core Guidelines
+
+Intro.
+
+# <a name="s-functions"></a>F: Functions
+
+## <a name="ss-fct-def"></a>F.def: Function definitions
+
+### <a name="rf-package"></a>F.1: "Package" meaningful operations as carefully named functions
+
+##### Reason
+
+Factoring out common code.
+
+```cpp
+# not a heading
+void f();
+```
+
+### <a name="rf-logical"></a>F.2: A function should perform a single logical operation
+
+Short.
+"""
+FAQ = """<html><body><h1>Style FAQ</h1>
+<h2><a name="virtual-dtor">
+Why are destructors not virtual by default?</a></h2>
+Because many classes are not designed to be used as base classes.
+<pre>class Base {
+    virtual ~Base();
+};</pre>
+<p>More text.</p>
+<h2><a name="next">Another question?</a></h2>
+Other answer.
+</body></html>"""
+PAPERS = """<a href="good_concepts.pdf">Concepts: The Future of Generic Programming</a>
+<a href="21st-Century-C++.pdf">Plain pdf version</a>
+<a href="http://www.open-std.org/x.pdf">elsewhere</a>"""
+MDN_INDEX = [
+    {"title": "Array.prototype.map()", "url": "/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map"},
+    {"title": "Array.prototype.flatMap()", "url": "/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/flatMap"},
+    {"title": "HTML elements", "url": "/en-US/docs/Web/HTML/Element"},
+]
+ECMA_INDEX = """<html><body><div id="menu-toc"><ol class=toc>
+<li><a href=./#sec-intro title=Introduction>Introduction</a></li>
+<li><a href=indexed-collections.html#sec-array.prototype.map title="Array.prototype.map ( callback [ , thisArg ] )"><span class=secnum>23.1.3.21</span> Array.prototype.map</a></li>
+</ol></div></body></html>"""
+PEPS = {"8": {"number": 8, "title": "Style Guide for Python Code", "authors": "Guido van Rossum, Barry Warsaw"},
+        "800": {"number": 800, "title": "Something else", "authors": "Someone"}}
+
+INDEX_PAGES = {
+    "https://docs.python.org/3/objects.inv": INVENTORY,
+    "https://peps.python.org/api/peps.json": json.dumps(PEPS).encode(),
+    "https://doc.rust-lang.org/std/all.html": RUST_ALL.encode(),
+    "https://doc.rust-lang.org/book/toc.html": MDBOOK_TOC.encode(),
+    "https://en.cppreference.com/cpp/symbol_index": CPP_SYMBOLS.encode(),
+    "https://en.cppreference.com/c/symbol_index": C_SYMBOLS.encode(),
+    "https://raw.githubusercontent.com/isocpp/CppCoreGuidelines/master/CppCoreGuidelines.md": GUIDELINES.encode(),
+    "https://www.stroustrup.com/bs_faq2.html": FAQ.encode(),
+    "https://www.stroustrup.com/papers.html": PAPERS.encode(),
+    "https://developer.mozilla.org/en-US/search-index.json": json.dumps(MDN_INDEX).encode(),
+    "https://tc39.es/ecma262/multipage/index.html": ECMA_INDEX.encode(),
+}
+
+
+@pytest.fixture(autouse=True)
+def data(tmp_path, monkeypatch):
+    monkeypatch.setenv("LECTERN_DATA", str(tmp_path))
+    return tmp_path
+
+
+def client(pages: dict[str, bytes], seen: list[str] | None = None) -> httpx.Client:
+    def handler(request):
+        url = str(request.url)
+        if seen is not None:
+            seen.append(url)
+        if url in pages:
+            return httpx.Response(200, content=pages[url])
+        return httpx.Response(404, content=b"not here")
+
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+# -- indices -----------------------------------------------------------------
+
+
+def test_sphinx_inventory():
+    entries = docs._inventory(INVENTORY)
+    assert ["str.split", "method", "library/stdtypes.html#str.split"] in entries
+    assert ["Built-in Functions", "page", "library/functions.html"] in entries
+    assert not any(entry[0] in ("PyObject_Call", "a-label") for entry in entries)
+    with pytest.raises(ValueError):
+        docs._inventory(b"<html>")
+
+
+def test_other_indices():
+    assert docs._rustdoc_all(RUST_ALL) == [
+        ["std::vec::Vec", "struct", "vec/struct.Vec.html"], ["std::str::Split", "struct", "str/struct.Split.html"],
+        ["std::vec", "macro", "macro.vec.html"], ["str", "primitive", "primitive.str.html"],
+    ]
+    assert docs._mdbook_toc(MDBOOK_TOC) == [
+        ["The Rust Programming Language", "chapter", "title-page.html"],
+        ["4.1. What is Ownership?", "chapter", "ch04-01-what-is-ownership.html"],
+    ]
+    assert docs._cppreference_symbols(CPP_SYMBOLS, "cpp")[1] == ["std::abs<>()", "C++ symbol", "cpp/numeric/math/abs"]
+    assert docs._guidelines(GUIDELINES)[3] == [
+        'F.1: "Package" meaningful operations as carefully named functions', "rule", "rf-package",
+    ]
+    assert docs._stroustrup(FAQ, "bs_faq2.html")[0] == ["Why are destructors not virtual by default?", "question", "bs_faq2.html#virtual-dtor"]
+    assert docs._stroustrup(PAPERS, "papers.html") == [
+        ["Concepts: The Future of Generic Programming", "paper", "good_concepts.pdf"],
+        ["21st Century C++", "paper", "21st-Century-C++.pdf"],
+    ]
+    assert [entry[2] for entry in docs._mdn(MDN_INDEX)] == [
+        "Web/JavaScript/Reference/Global_Objects/Array/map", "Web/JavaScript/Reference/Global_Objects/Array/flatMap",
+    ]
+    assert docs._ecma_toc(ECMA_INDEX) == [
+        ["Introduction", "", "#sec-intro"],
+        ["Array.prototype.map ( callback [ , thisArg ] )", "§ 23.1.3.21", "indexed-collections.html#sec-array.prototype.map"],
+    ]
+    assert docs._peps(PEPS)[0] == ["PEP 8", "Style Guide for Python Code", "8", "Guido van Rossum, Barry Warsaw"]
+
+
+def test_index_is_cached_for_a_week(data):
+    seen: list[str] = []
+    with client(INDEX_PAGES, seen) as http:
+        first = docs.load_index(http, "rust-std")
+        assert docs.load_index(http, "rust-std") == first
+    assert len(seen) == 1
+    cache = data / "docs-index" / "rust-std.json"
+    saved = json.loads(cache.read_text())
+    saved["fetched"] = time.time() - docs.INDEX_TTL - 1
+    cache.write_text(json.dumps(saved))
+    with client({}, seen) as http:  # out of date, and the site is down: the old one will do
+        assert docs.load_index(http, "rust-std") == first
+    assert len(seen) == 2
+    with client({}) as http, pytest.raises(httpx.HTTPStatusError):
+        docs.load_index(http, "rust-book")
+
+
+# -- search ------------------------------------------------------------------
+
+
+def titles(books):
+    return [book.title for book in books]
+
+
+def test_exact_names_come_first():
+    warnings: list[str] = []
+    with client(INDEX_PAGES) as http:
+        assert titles(docs.search(http, "str.split", warn=warnings.append))[:2] == ["str.split", "str.splitlines"]
+        assert titles(docs.search(http, "Vec"))[:2] == ["std::vec::Vec", "std::vec"]
+        assert titles(docs.search(http, "std::vector"))[0] == "std::vector"
+        printf = docs.search(http, "printf")
+        assert titles(printf)[:2] == ["printf()", "std::printf()"]
+        assert len([book for book in printf if book.key == "cppreference:c/io/fprintf"]) == 1
+        assert titles(docs.search(http, "Array.prototype.map"))[:2] == [
+            "Array.prototype.map()", "Array.prototype.map ( callback [ , thisArg ] )",
+        ]
+        assert titles(docs.search(http, "pep 8"))[0] == "PEP 8 – Style Guide for Python Code"
+        assert titles(docs.search(http, "F.1"))[0].startswith("F.1:")
+    assert any("wg14" not in warning for warning in warnings)  # sites without a fake index are skipped
+
+
+def test_language_filters():
+    seen: list[str] = []
+    with client(INDEX_PAGES, seen) as http:
+        books = docs.search(http, "split rust")
+        assert titles(books) == ["std::str::Split"]
+        assert all(book.subjects.startswith("Rust ·") for book in books)
+        assert {httpx.URL(url).host for url in seen} == {"doc.rust-lang.org"}
+        assert titles(docs.search(http, "lang:python split"))[0] == "str.split"
+        assert all(book.subjects.startswith("C ·") for book in docs.search(http, "printf lang:c"))
+        assert titles(docs.search(http, "split -lines lang:python")) == ["str.split"]
+
+
+def test_no_words_lists_the_manuals():
+    with client({}) as http:
+        everything = docs.search(http, "")
+        assert titles(everything) == titles(docs.listing())
+        rust = docs.search(http, "rust")
+    assert "The Rustonomicon" in titles(rust) and all(book.subjects.startswith("Rust") for book in rust)
+    assert "PEP 20 – The Zen of Python" in titles(everything)
+    assert all(book.source == "docs" and book.id < 0 for book in everything)
+
+
+def test_entry_books():
+    with client(INDEX_PAGES) as http:
+        book = docs.search(http, "zip")[0]
+    assert book.key == "python:library/functions.html#zip"
+    assert book.authors == "Python Software Foundation"
+    assert book.subjects == "Python · The Python Standard Library · function"
+    assert book.language == "en"
+
+
+# -- reading -----------------------------------------------------------------
+
+SPHINX_PAGE = b"""<html><head><title>Built-in Types</title></head><body>
+<div class="related">navigation</div>
+<div class="body" role="main"><section id="built-in-types"><h1>Built-in Types<a class="headerlink" href="#x">\xc2\xb6</a></h1>
+<p>Intro.</p>
+<dl class="py method"><dt class="sig" id="str.split"><span>str.split(sep=None)</span><a class="headerlink" href="#str.split">\xc2\xb6</a></dt>
+<dd><p>Return a list. See also <a class="reference internal" href="#str.join"><code>join()</code></a>.</p>
+<div class="highlight"><pre>&gt;&gt;&gt; '1,2'.split(',')
+['1', '2']</pre></div></dd></dl>
+<dl class="py method"><dt id="str.join">str.join(iterable)</dt><dd><p>Join.</p></dd></dl>
+</section></div></body></html>"""
+
+
+def test_sphinx_entry_alone():
+    with client({"https://docs.python.org/3/library/stdtypes.html": SPHINX_PAGE}) as http:
+        content = docs.fetch_text(http, "python:library/stdtypes.html#str.split")
+    assert content.startswith("str.split(sep=None)\n")
+    assert "See also join()." in content  # link text is kept
+    assert "  >>> '1,2'.split(',')\n  ['1', '2']" in content  # code keeps its lines
+    assert "Join." not in content and "navigation" not in content and "¶" not in content
+    assert content.rstrip().endswith("Source: https://docs.python.org/3/library/stdtypes.html#str.split]")
+
+
+def test_whole_page_and_missing_page():
+    with client({"https://docs.python.org/3/library/stdtypes.html": SPHINX_PAGE}) as http:
+        content = docs.fetch_text(http, "python:library/stdtypes.html")
+        assert content.startswith("BUILT-IN TYPES\n\nIntro.")
+        assert "Join." in content
+        with pytest.raises(BookNotAvailable):
+            docs.fetch_text(http, "python:library/nothing.html")
+    with pytest.raises(BookNotAvailable):
+        docs.split_key("python:../../etc/passwd")
+    with pytest.raises(BookNotAvailable):
+        docs.split_key("nowhere:x")
+
+
+def test_flat_headings_are_cut_at_the_next_question():
+    with client(INDEX_PAGES) as http:
+        content = docs.fetch_text(http, "stroustrup:bs_faq2.html#virtual-dtor")
+    assert content.startswith("WHY ARE DESTRUCTORS NOT VIRTUAL BY DEFAULT?\n\nBecause many classes")
+    assert "virtual ~Base();" in content and "More text." in content
+    assert "Other answer" not in content
+
+
+def test_guideline_rule():
+    assert "Factoring out common code." in docs.guideline_text(GUIDELINES, "rf-package")
+    rule = docs.guideline_text(GUIDELINES, "rf-package")
+    assert "# not a heading" in rule and "Short." not in rule
+    section = docs.guideline_text(GUIDELINES, "s-functions")
+    assert "F.2" in section and "Intro." not in section
+    with pytest.raises(BookNotAvailable):
+        docs.guideline_text(GUIDELINES, "nothing")
+
+
+def test_mdn_page():
+    page = {"doc": {"title": "Array.prototype.map()", "mdn_url": "/en-US/docs/x", "body": [
+        {"type": "prose", "value": {"id": None, "title": None, "content": "<p>The <code>map()</code> method.</p>"}},
+        {"type": "prose", "value": {"id": "syntax", "title": "Syntax", "isH3": False, "content": "<pre class=\"brush: js\">map(callbackFn)\nmap(callbackFn, thisArg)</pre>"}},
+        {"type": "browser_compatibility", "value": {"title": "Browser compatibility"}},
+    ]}}
+    url = "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map/index.json"
+    with client({url: json.dumps(page).encode()}) as http:
+        content = docs.fetch_text(http, "mdn:Web/JavaScript/Reference/Global_Objects/Array/map")
+    assert content.startswith("Array.prototype.map()\n\nThe map() method.\n\nSYNTAX\n\n  map(callbackFn)\n  map(callbackFn, thisArg)")
+    assert "Browser compatibility" not in content
+    assert "CC-BY-SA" in content
+
+
+def test_ecma_clause():
+    page = b"""<html><body><div id="spec-container"><emu-clause id="sec-array.prototype">
+<h1><span class=secnum>23.1.3</span> Properties of the Array Prototype Object</h1>
+<emu-clause id="sec-array.prototype.map"><h1><span class=secnum>23.1.3.21</span> Array.prototype.map ( callback )</h1>
+<p>This method performs the following steps when called:</p>
+<emu-alg><ol><li>Let <var>obj</var> be ? ToObject(this value).</li><li>Return <var>A</var>.</li></ol></emu-alg>
+</emu-clause><emu-clause id="sec-other"><h1>Other</h1><p>Elsewhere.</p></emu-clause></emu-clause></div></body></html>"""
+    with client({"https://tc39.es/ecma262/multipage/indexed-collections.html": page}) as http:
+        content = docs.fetch_text(http, "ecma262:indexed-collections.html#sec-array.prototype.map")
+    assert content.startswith("23.1.3.21 ARRAY.PROTOTYPE.MAP ( CALLBACK )")
+    assert "1. Let obj be ? ToObject(this value)." in content and "Elsewhere" not in content
+
+
+def test_pdf_goes_through_documents(monkeypatch):
+    from lectern import documents
+
+    monkeypatch.setattr(documents, "pdf", lambda data, tick: documents.Extracted("N1570", "Programming languages — C"))
+    with client({"https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf": b"%PDF-1.4 fake"}) as http:
+        content = docs.fetch_text(http, "wg14:n1570.pdf")
+    assert content.startswith("N1570\n\nProgramming languages — C")
+
+
+# -- addresses and the rest --------------------------------------------------
+
+
+def test_web_urls_and_recognised_addresses():
+    cases = {
+        "python:library/functions.html#zip": "https://docs.python.org/3/library/functions.html#zip",
+        "pep:8": "https://peps.python.org/pep-0008/",
+        "rust-book:ch04-01-what-is-ownership.html": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+        "rust-std:vec/struct.Vec.html": "https://doc.rust-lang.org/std/vec/struct.Vec.html",
+        "cppreference:cpp/container/vector": "https://en.cppreference.com/cpp/container/vector",
+        "cppcoreguidelines:rf-package": "https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#rf-package",
+        "stroustrup:bs_faq.html#invention": "https://www.stroustrup.com/bs_faq.html#invention",
+        "wg14:n3220.pdf": "https://www.open-std.org/jtc1/sc22/wg14/www/docs/n3220.pdf",
+        "mdn:Web/JavaScript/Reference/Global_Objects/Array/map": "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map",
+        "ecma262:indexed-collections.html#sec-array.prototype.map": "https://tc39.es/ecma262/multipage/indexed-collections.html#sec-array.prototype.map",
+        "ecma262:#sec-array.prototype.map": "https://tc39.es/ecma262/#sec-array.prototype.map",
+    }
+    for key, url in cases.items():
+        assert docs.web_url(key) == url
+        assert docs.recognise(url) == key
+    assert docs.recognise("https://docs.python.org/3.12/library/os.html") == "python:library/os.html"
+    assert docs.recognise("https://en.cppreference.com/w/c/io/fprintf") == "cppreference:c/io/fprintf"
+    assert docs.recognise("https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#Rf-package") == "cppcoreguidelines:rf-package"
+    assert docs.recognise("https://example.com/") is None
+    assert docs.web_url("nowhere:x") == ""
+
+
+def test_manuals_and_listing():
+    assert docs.manual_of("python", "library/os.html").id == "python-library"
+    assert docs.manual_of("python", "builtins/functions.html").id == "python-library"
+    assert docs.manual_of("python", "howto/logging.html").id == "python-docs"
+    assert docs.manual_of("cppreference", "cpp/container/vector").id == "cppreference-cpp"
+    assert docs.manual_of("cppreference", "c/io/fprintf").id == "cppreference-c"
+    assert docs.manual_of("stroustrup", "bs_faq2.html#x").id == "stroustrup-style"
+    assert {manual.language for manual in docs.MANUALS} == {"Python", "Rust", "C++", "C", "JavaScript"}
+    books = docs.listing()
+    assert len({book.id for book in books}) == len(books)
+    assert all(book.key.partition(":")[0] in docs.SITES for book in books)
+
+
+def test_book_for_uses_the_cached_index():
+    assert docs.book_for("rust-book:print.html").title == "The Rust Programming Language"
+    assert docs.book_for("rust-std:vec/struct.Vec.html").title == "struct.Vec"  # no index yet
+    with client(INDEX_PAGES) as http:
+        docs.load_index(http, "rust-std")
+    assert docs.book_for("rust-std:vec/struct.Vec.html").title == "std::vec::Vec"
+
+
+def test_random_page():
+    with client(INDEX_PAGES) as http:
+        for seed in range(20):
+            chooser = random.Random(seed)
+            manual = random.Random(seed).choice([m for m in docs.MANUALS if m.site != "wg14"])
+            if manual.site not in ("rust-std", "rust-book", "pep"):
+                continue
+            book = docs.random_page(http, chooser=chooser)
+            assert book.source == "docs" and book.key.startswith(manual.site + ":")

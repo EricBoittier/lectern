@@ -24,6 +24,15 @@ The needle is in this haystack paragraph.
 
 @pytest.fixture
 def app(catalog, tmp_path, monkeypatch):
+    from lectern import starts
+
+    # start pages come from the network; the Gutenberg tab keeps its local list
+    def first_page(source, topics, language="en", tick=None, subscriptions=None, warn=None):
+        if source == sources.GUTENBERG:
+            return starts.Start()
+        return starts.Start(sources.search(source, "", language, tick, subscriptions, warn))
+
+    monkeypatch.setattr(starts, "first_page", first_page)
     monkeypatch.setenv("LECTERN_DATA", str(tmp_path))
     paths.book_path(84).write_text(BOOK, encoding="utf-8")
     return LecternApp(db_path=tmp_path / "catalog.db")
@@ -231,3 +240,70 @@ async def test_list_keys_work(app):
         await pilot.press("i")
         await pilot.pause(0.1)
         assert isinstance(app.screen, InfoScreen)
+
+
+async def test_notebook_keeps_its_editor_and_collects_quotes(app, monkeypatch):
+    from lectern.app import NotebookScreen
+
+    monkeypatch.setenv("EDITOR", "tail -f")  # stays running, like an editor
+    monkeypatch.delenv("VISUAL", raising=False)
+    monkeypatch.delenv("NVIM", raising=False)
+    async with app.run_test(size=(100, 30)) as pilot:
+        app.open_book(app.catalog.get(84))
+        await pilot.pause(0.5)
+        reader = app.screen
+        assert isinstance(reader, ReaderScreen)
+        app.open_notebook("Theories of learning")
+        await pilot.pause(0.3)
+        notebook_screen = app.screen
+        assert isinstance(notebook_screen, NotebookScreen) and notebook_screen.terminal.running
+        await pilot.press("ctrl+w", "h")  # back to the text; the editor stays
+        await pilot.pause()
+        assert app.screen is reader and notebook_screen.terminal.running
+
+        reader.action_quote_paragraph()
+        await pilot.pause()
+        content = app.notebook_path.read_text()
+        assert "> Letter 1" in content and "[@" in content
+        assert (app.notebook_path.parent / "references.bib").read_text().count("% lectern-id: 84") == 1
+
+        app.action_notebook()
+        await pilot.pause()
+        assert app.screen is notebook_screen
+        await pilot.press("alt+h")
+        await pilot.pause()
+        assert app.screen is reader
+
+
+async def test_rabbit_hole_then_note_from_the_picker(app, monkeypatch):
+    from lectern.app import NotebookScreen
+
+    monkeypatch.setenv("EDITOR", "tail -f")
+    monkeypatch.delenv("VISUAL", raising=False)
+    monkeypatch.delenv("NVIM", raising=False)
+    async with app.run_test(size=(100, 30)) as pilot:
+        app.action_notebook_pick()
+        await pilot.pause(0.3)
+        await pilot.press(*"Learning theories")
+        await pilot.pause(0.4)
+        await pilot.press("enter")  # + new rabbit hole
+        await pilot.pause(0.4)
+        await pilot.press(*"Constructivism")
+        await pilot.pause(0.4)
+        await pilot.press("enter")  # + new note
+        await pilot.pause(0.4)
+        assert isinstance(app.screen, NotebookScreen)
+        assert app.notebook_path.parent.name == "Learning theories"
+        assert app.notebook_path.name == "Constructivism.md"
+        assert "|Constructivism]]" in (app.notebook_path.parent / "Learning theories.md").read_text()
+        assert "Learning theories › Constructivism" in app.screen.title
+
+
+async def test_random_texts_of_the_gutenberg_tab(app):
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.press("down")  # into the list
+        await pilot.press("R")
+        await pilot.pause(0.2)
+        books = app.screen.query_one(BookList).books
+        assert sorted(book.id for book in books) == [84, 1342, 2000]
+        assert "at random" in app.screen.sub_title

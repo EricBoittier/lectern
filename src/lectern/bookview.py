@@ -65,7 +65,7 @@ class BookView(ScrollView):
 
         def __init__(self, action: str, start: Position, end: Position, quote: str, colour: str = COLOURS[0]) -> None:
             super().__init__()
-            self.action = action  # "highlight", "note" or "copy"
+            self.action = action  # "highlight", "note", "copy" or "notebook"
             self.start = start
             self.end = end
             self.quote = quote
@@ -587,6 +587,8 @@ class BookView(ScrollView):
             self._mark("note")
         elif key == "y":
             self._mark("copy")
+        elif key == "n":
+            self._mark("notebook")
         elif key in ("tab", "shift+tab") or key.startswith("ctrl+"):
             return
         event.stop()

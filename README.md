@@ -95,6 +95,18 @@ dates; use `era:` for when the author lived.
 - **Hugging Face** — daily papers and trending repositories without a query; models,
   datasets, spaces and papers otherwise. Papers open from arXiv.
 - **Feeds** — RSS and Atom, managed with `f`; a site's own address usually works.
+- **Docs** — the standard libraries and the manuals of their makers: Python's docs,
+  tutorial and PEPs; the Rust book, Reference, Rustonomicon, Rust by Example and `std`;
+  cppreference for C and C++, the C++ Core Guidelines (Stroustrup and Sutter) and
+  Stroustrup's FAQs and papers; the C standard's free drafts (N1570, N3220); MDN and
+  ECMA-262. Names find their page (`str.split`, `std::vector`, `Vec`, `printf`,
+  `Array.prototype.map`); `lang:rust` and the like narrow it. Only freely licensed texts
+  are included; books such as Stroustrup's or K&R are not.
+- **Start pages** — before a search, each tab shows what it finds for your rabbit holes,
+  then what is popular there: Gutenberg's and the Archive's most downloaded, Wikipedia's
+  featured and most read, featured works of Wikisource and Wikibooks, new arXiv papers
+  in cs.LG and cs.AI, the manuals of Docs.
+- **`R`** — a few texts at random from the tab's index.
 - **`ctrl+o`** — anything else. A DOI opens the open-access full text if arXiv or
   Europe PMC has it, else the publisher's page.
 
@@ -104,7 +116,8 @@ dates; use `era:` for when the author lived.
 
 - `enter` read, `a` add to shelf, `i` details, `p` preview
 - `ctrl+t` `t` `T` switch source, `/` search, `?` search help
-- `ctrl+o` open anything, `f` feeds, `b` browse Gutenberg, `s` shelf
+- `ctrl+o` open anything, `f` feeds, `b` browse Gutenberg, `s` shelf, `R` a few texts at
+  random from this tab
 - `l` wiki language, `,` settings, `r` refresh the catalogue, `q` quit
 
 **Reader**
@@ -118,8 +131,9 @@ dates; use `era:` for when the author lived.
 - `c` note on this paragraph, `[` `]` previous/next highlight
 - `m` notes panel (`enter` jump, `e` edit, `x` colour, `d` delete); `ctrl+h` `ctrl+l`
   move between text and panel, `alt+h` `alt+l` resize it
-- `e` notes in your editor beside the text, `E` the text itself; `alt+h` goes back to
-  the text, `e` to the editor. `O` opens the note in Obsidian.
+- `e` notes in your editor beside the text, `E` the text itself; `alt+h` or `ctrl+w h`
+  goes back to the text, showing the passage whose quote the cursor is in (Neovim), `e`
+  to the editor. `O` opens the note in Obsidian.
 - `a` shelf, `i` details, `r` download again, `q` back
 
 **Space opens a menu**
@@ -185,6 +199,28 @@ Inside Neovim, `e` and `E` open a split of that Neovim instead of a panel. Eithe
 they are ordinary buffers, so plugins that work on buffers and selections, AI
 assistants among them, work on your texts and notes. If `lectern` is not on your `PATH`, set
 `vim.g.lectern_command = { "/path/to/lectern/run.sh" }`.
+
+## Notebook and citations
+
+The notebook holds notes on topics rather than texts, grouped in rabbit holes: a
+rabbit hole "Recursive self-improvement" might hold "Gödel machines" and "Seed AI".
+Each rabbit hole is a folder with an index note of its name that lists its notes (kept
+up to date; write your own words above or below the list). `space n o` lists rabbit
+holes and their notes, or starts a rabbit hole from what you type; in one, a new title
+makes a note. `space n h` lists the notes of the current rabbit hole. Notes open in
+your editor over the whole window; `alt+h` or `ctrl+w h` goes back to the text and
+`space n n` returns to the note with the editor as you left it. In a text, `v` then
+`n` quotes the selection into the note, `space n q` the paragraph (or selection). Each
+quote is also a highlight, links to it in the text's own note (`[[Emma#^gt-12]]`),
+and cites the text as `[@austen2004emma]` from `references.bib` beside the notes. The
+notes are a folder of the Obsidian vault (`Notebook`, changed with `,`), so Obsidian,
+Pandoc and citation plugins see them as they are.
+
+`space c` makes BibTeX for this text, the shelf, or everything read, shelved or
+annotated (copied; `w` saves a `.bib`), and sends texts to Zotero: Zotero desktop must
+be running. `space c f` searches the Zotero library and opens the item, which needs
+Zotero's local API (Settings › Advanced › "Allow other applications on this computer
+to communicate with Zotero").
 
 ## Appearance
 

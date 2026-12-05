@@ -111,6 +111,10 @@ class Book:
             from lectern import huggingface
 
             return huggingface.web_url(self.key)
+        if self.source == "docs":
+            from lectern import docs
+
+            return docs.web_url(self.key)
         if self.source == "web":
             return self.key
         language, _, title = self.key.partition(":")

@@ -18,6 +18,8 @@ READER: Menu = {
         "i": ("details", "info"),
         "o": ("open in Obsidian", "obsidian"),
         "f": ("formulas: pictures/text", "toggle_formulas"),
+        "c": ("BibTeX of this text", "cite_text"),
+        "z": ("add this text to Zotero", "zotero_text"),
     }),
 }
 COMMON: Menu = {
@@ -30,6 +32,20 @@ COMMON: Menu = {
         "t": ("TODOs in notes", "find_todos"),
         "k": ("keys", "show_help_panel"),
         "full_stop": ("resume last search", "resume"),
+    }),
+    "n": ("notebook", {
+        "n": ("back to the note", "notebook"),
+        "o": ("rabbit holes and notes", "notebook_pick"),
+        "h": ("this rabbit hole", "notebook_hole"),
+        "q": ("quote selection or paragraph", "quote_paragraph"),
+    }),
+    "c": ("citations", {
+        "t": ("BibTeX of this text", "cite_text"),
+        "s": ("BibTeX of the shelf", "cite_shelf"),
+        "a": ("BibTeX of everything", "cite_all"),
+        "z": ("this text to Zotero", "zotero_text"),
+        "Z": ("the shelf to Zotero", "zotero_all"),
+        "f": ("find in Zotero and read", "zotero_search"),
     }),
     "o": ("open URL, DOI or arXiv", "open_anything"),
     "r": ("reading aids", "reading"),
