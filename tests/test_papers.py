@@ -26,20 +26,46 @@ def test_jats():
     assert "documentclass" not in content
 
 
+PAPER = {
+    "doi": "10.48550/arxiv.1706.03762", "titles": [{"title": "Attention in $K^{2}$\n Is All"}], "publicationYear": 2017,
+    "creators": [{"name": "Vaswani, A"}, {"name": "B"}], "subjects": [{"subject": "Machine Learning (cs.LG)"}, {"subject": "FOS: x"}],
+    "dates": [{"date": "2017-06-19", "dateType": "Submitted"}, {"date": "2017-06-12", "dateType": "Submitted"}, {"date": "2016", "dateType": "Issued"}],
+    "descriptions": [{"description": "We  propose.", "descriptionType": "Abstract"}],
+}
+
+
 def test_arxiv_search():
-    feed = b"""<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>http://arxiv.org/abs/1706.03762v7</id>
-    <title>Attention\n Is All</title><published>2017-06-12T00:00:00Z</published><author><name>A</name></author>
-    <author><name>B</name></author></entry><entry><id>http://arxiv.org/api/errors#x</id><title>Error</title></entry></feed>"""
     seen = []
 
     def handler(request):
-        seen.append(dict(request.url.params))
-        return httpx.Response(200, content=feed)
+        seen.append(request)
+        return httpx.Response(200, json={"data": [{"attributes": PAPER}]})
 
-    books = papers.search_arxiv(client(handler), 'attention "is:')
-    assert [(b.key, b.title, b.authors, b.issued) for b in books] == [("1706.03762v7", "Attention Is All", "A; B", "2017-06-12")]
-    papers.search_arxiv(client(handler), "1706.03762")
-    assert seen[0]["search_query"] == 'all:"attention" AND all:"is"' and seen[1] == {"id_list": "1706.03762"}
+    (book,) = papers.search_arxiv(client(handler), 'attention "is:')
+    assert (book.key, book.title, book.authors, book.issued) == ("1706.03762", "Attention in K² Is All", "Vaswani, A; B", "2017-06-12")
+    assert book.summary == "We propose." and book.subjects == "Machine Learning (cs.LG)"
+    assert seen[0].url.host == "api.datacite.org" and seen[0].url.params["client-id"] == "arxiv.content"
+    (book,) = papers.search_arxiv(client(handler), "1706.03762v5")
+    assert book.key == "1706.03762v5" and seen[1].url.params["query"] == 'doi:"10.48550/arxiv.1706.03762"'
+    assert papers.search_arxiv(client(handler), "date:2018") == []  # an update that year does not count
+    assert papers.search_arxiv(client(handler), "date:2017")
+    assert papers.search_arxiv(client(handler), "-quantum") == []
+
+
+def test_arxiv_dates():
+    def clause(text):
+        return papers.arxiv_query(papers.queries.parse(text))
+
+    assert clause("date:2024-12") == "(suffix:arxiv.2412* OR suffix:arxiv.2501*)"
+    assert clause("date:1995..1996") == "publicationYear:[1995 TO 1996]"
+    assert clause("date:2010..2020") == "publicationYear:[2010 TO 2020]"
+    assert clause("after:2010").startswith("publicationYear:[2010 TO 20")
+    assert clause("date:7d").startswith("(suffix:arxiv.")
+
+
+def test_arxiv_categories_stay_whole():
+    assert papers.arxiv_query(papers.queries.parse("subject:physics.chem-ph")) == '(subjects.subject:"physics.chem-ph")'
+    assert '"a b"' in papers.arxiv_query(papers.queries.parse('subject:"a b"'))
 
 
 def test_arxiv_without_html_falls_back_to_pdf(monkeypatch):

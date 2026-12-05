@@ -450,6 +450,8 @@ def open_location(value: str, dest_for: Callable[[int], Path], progress: Progres
                 return make_book(ARCHIVE, key, _joined(meta.get("title")) or key, authors=_joined(meta.get("creator")))
             else:
                 books = {"arxiv": papers.search_arxiv, "epmc": papers.search_epmc}[source](http, key, tick)
+                if not books and source == "arxiv":  # too new to be registered; the paper itself may be there
+                    return make_book(source, key, f"arXiv:{key}")
                 if not books:
                     raise BookNotAvailable(key)
                 return books[0]

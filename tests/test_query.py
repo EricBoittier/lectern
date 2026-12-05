@@ -94,11 +94,10 @@ def captured(search, query, reply):
 
 def test_filters_reach_the_sources():
     q = 'author:hinton "deep learning" -vision date:2012..2013 sort:new'
-    arxiv = captured(papers.search_arxiv, q, b"<feed/>")
-    assert arxiv["search_query"] == (
-        'au:"hinton" AND all:"deep learning" AND submittedDate:[201201010000 TO 201312312359] ANDNOT all:"vision"'
-    )
-    assert arxiv["sortBy"] == "submittedDate"
+    arxiv = captured(papers.search_arxiv, q, {})
+    assert arxiv["query"].startswith('(creators.name:"hinton") AND ((titles.title:"deep learning"^4')
+    assert "suffix:arxiv.1201* OR" in arxiv["query"] and "suffix:arxiv.1401*)" in arxiv["query"] and 'NOT ((titles.title:"vision"' in arxiv["query"]
+    assert arxiv["sort"] == "-created"
     epmc = captured(papers.search_epmc, q, {})
     assert 'AUTH:"hinton"' in epmc["query"] and "FIRST_PDATE:[2012-01-01 TO 2013-12-31]" in epmc["query"]
     assert epmc["query"].endswith('NOT "vision"')

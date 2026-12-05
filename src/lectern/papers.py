@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import re
+from datetime import date
 from html import escape
 from urllib.parse import quote
 
 import httpx
 from lxml import html as lxml_html
 
-from lectern import documents, htmltext, mathml, net, remote
+from lectern import documents, htmltext, mathml, mathtext, net, remote
 from lectern import query as queries
 from lectern.catalog import Book
 from lectern.documents import local
@@ -17,7 +18,7 @@ from lectern.net import BookNotAvailable, Progress
 from lectern.query import Query
 from lectern.remote import MAX_SEARCH_WAIT, SEARCH_LIMIT, Tick, make_book, no_tick
 
-ARXIV_API = "https://export.arxiv.org/api/query"
+DATACITE_API = "https://api.datacite.org/dois"
 EPMC_API = "https://www.ebi.ac.uk/europepmc/webservices/rest"
 
 DOI = re.compile(r"\b10\.\d{4,9}/[^\s\"<>?#]+")
@@ -42,44 +43,91 @@ def _clauses(query: Query, names: dict[str, str]) -> tuple[list[str], list[str]]
 
 
 # -- arXiv -----------------------------------------------------------------
+#
+# arXiv registers its papers with DataCite, whose search is open, fast and not
+# limited the way arXiv's own API is. Only the papers come from arXiv.
+
+_FIELDS = {"title": ("titles.title",), "author": ("creators.name",), "subject": ("subjects.subject",)}
+
+
+def _datacite_clause(term: queries.Term) -> str:
+    clauses = []
+    for value in _values(term):
+        if term.field:
+            clauses.append(f'{_FIELDS[term.field][0]}:"{value}"')
+        else:
+            clauses.append(f'(titles.title:"{value}"^4 OR creators.name:"{value}"^2 OR descriptions.description:"{value}")')
+    return "(" + " AND ".join(clauses) + ")"
+
+
+def _values(term: queries.Term) -> list[str]:
+    if term.field == "subject":  # a category such as physics.chem-ph, whole
+        return [re.sub(r'["\\]', "", term.raw or term.text)]
+    return [term.text] if term.phrase else list(term.words)
+
+
+def _submitted(first: date, last: date) -> str:
+    """A clause for papers submitted about then; days are sorted out afterwards."""
+    last = min(last, date.today())
+    # Since April 2007 a paper's number starts with its year and month. One
+    # submitted on a month's last days may get the next month's.
+    start, end = first.year * 12 + first.month - 1, last.year * 12 + last.month
+    if date(2007, 4, 1) <= first <= last and end - start <= 25:
+        months = (divmod(month, 12) for month in range(start, end + 1))
+        return "(" + " OR ".join(f"suffix:arxiv.{year % 100:02d}{month + 1:02d}*" for year, month in months) + ")"
+    return f"publicationYear:[{first.year} TO {max(first.year, last.year)}]"
+
+
+def arxiv_query(query: Query) -> str:
+    """The query in DataCite's syntax, or '' if it asks for nothing."""
+    wanted = [_datacite_clause(term) for term in query.positive]
+    if query.dated:
+        wanted.append(_submitted(*query.span))
+    if not wanted:
+        return ""
+    return " AND ".join(wanted + [f"NOT {_datacite_clause(term)}" for term in query.negative])
 
 
 def search_arxiv(http: httpx.Client, query: str | Query, tick: Tick = no_tick) -> list[Book]:
     query = queries.parse(query)
-    if ARXIV_ID.fullmatch(query.raw.strip()):
-        params = {"id_list": query.raw.strip()}
+    number = re.fullmatch(rf"(?i:arxiv:)?\s*({ARXIV_ID.pattern})", query.raw.strip())
+    if number:
+        bare = re.sub(r"v\d+$", "", number.group(1))
+        terms = f'doi:"10.48550/arxiv.{bare.lower()}"'
     else:
-        wanted, unwanted = _clauses(query, {"": "all:", "title": "ti:", "author": "au:", "subject": "cat:"})
-        wanted = [re.sub(r'^cat:"(.*)"$', r"cat:\1*", clause) for clause in wanted]
-        if query.dated:
-            first, last = query.span
-            wanted.append(f"submittedDate:[{first:%Y%m%d}0000 TO {last:%Y%m%d}2359]")
-        if not wanted:
-            return []
-        params = {
-            "search_query": " ANDNOT ".join([" AND ".join(wanted), *unwanted]),
-            "max_results": str(SEARCH_LIMIT),
-            "sortBy": "submittedDate" if query.sort in ("new", "old") else "relevance",
-            "sortOrder": "ascending" if query.sort == "old" else "descending",
-        }
-    root = documents.parse_xml(remote.get(http, ARXIV_API, params, tick, MAX_SEARCH_WAIT).content)
-    books = []
-    for entry in root:
-        if local(entry) != "entry":
-            continue
-        fields: dict[str, list[str]] = {}
-        for child in entry:
-            value = child.get("term") if local(child) == "category" else " ".join("".join(child.itertext()).split())
-            fields.setdefault(local(child), []).append(value or "")
-        identifier = fields["id"][0].partition("/abs/")[2]
-        if not identifier:  # arXiv reports errors as an entry
-            continue
-        books.append(make_book(
-            "arxiv", identifier, fields.get("title", [""])[0], authors="; ".join(fields.get("author", [])),
-            subjects="; ".join(fields.get("category", [])), issued=fields.get("published", [""])[0][:10],
-            summary=fields.get("summary", [""])[0],
-        ))
-    return books
+        terms = arxiv_query(query)
+    if not terms:
+        return []
+    params = {
+        "query": terms, "client-id": "arxiv.content", "page[size]": str(2 * SEARCH_LIMIT if query.dated else SEARCH_LIMIT),
+        "sort": {"new": "-created", "old": "created"}.get(query.sort, "relevance"),
+        "fields[dois]": "doi,titles,creators,dates,subjects,descriptions,publicationYear",
+    }
+    data = remote.get_json(http, DATACITE_API, params, tick, MAX_SEARCH_WAIT)
+    books = [_arxiv_book(item["attributes"], number.group(1) if number else "") for item in data.get("data", [])]
+    if query.dated and not number:
+        first, last = query.span
+        books = [book for book in books if first.isoformat() <= book.issued <= last.isoformat()]
+    if query.sort in ("new", "old"):
+        books.sort(key=lambda book: book.issued, reverse=query.sort == "new")
+    elif query.sort == "title":
+        books.sort(key=lambda book: book.title.lower())
+    return books[:SEARCH_LIMIT]
+
+
+def _arxiv_book(item: dict, key: str = "") -> Book:
+    def readable(value: str) -> str:  # titles and abstracts hold LaTeX
+        return re.sub(r"(?<!\\)\$([^$]+)\$", lambda match: mathtext.to_unicode(match.group(1)).replace("\n", " "), value)
+
+    submitted = sorted(entry["date"][:10] for entry in item.get("dates") or [] if entry.get("dateType") == "Submitted" and entry.get("date"))
+    abstract = next((d.get("description") or "" for d in item.get("descriptions") or [] if d.get("descriptionType") == "Abstract"), "")
+    names = [subject["subject"] for subject in item.get("subjects") or [] if not subject["subject"].startswith("FOS:")]
+    return make_book(
+        "arxiv", key or re.sub(r"(?i)^10\.48550/arxiv\.", "", item["doi"]),
+        readable((item.get("titles") or [{}])[0].get("title") or ""),
+        authors="; ".join(creator.get("name") or "" for creator in item.get("creators") or []), subjects="; ".join(names),
+        issued=submitted[0] if submitted else str(item.get("publicationYear") or ""), summary=readable(" ".join(abstract.split())),
+    )
 
 
 def arxiv_text(http: httpx.Client, identifier: str, progress: Progress | None = None, tick: Tick = no_tick) -> str:

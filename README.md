@@ -79,7 +79,10 @@ dates; use `era:` for when the author lived.
   Wikimedia's limits (Dracula takes two minutes).
 - **Internet Archive** — freely downloadable items with a text, mostly OCR. Comics,
   magazines, game guides and the like are left out without `kind:any`.
-- **arXiv** — the HTML version if there is one, else the text of the PDF.
+- **arXiv** — searched through DataCite, where arXiv registers its papers (the newest
+  take a day or two to appear; `ctrl+o` opens them by number at once). `subject:` takes
+  a category such as `cs.LG`. The HTML version is shown if there is one, else the text
+  of the PDF.
 - **Europe PMC** — full text of open-access life-science papers.
 - **Hacker News** — the front page without a query. A story opens with the linked
   article followed by the discussion.
@@ -217,7 +220,8 @@ uv run python docs/make-demo-gif.py /tmp/lectern-demo   # needs a catalogue ther
   **Claude Opus 5.5** as co-author.
 - Texts come from [Project Gutenberg](https://www.gutenberg.org), the
   [Wikimedia](https://www.wikimedia.org) projects, the
-  [Internet Archive](https://archive.org), [arXiv](https://arxiv.org),
+  [Internet Archive](https://archive.org), [arXiv](https://arxiv.org) (search by
+  [DataCite](https://datacite.org)),
   [Europe PMC](https://europepmc.org), [GitHub](https://github.com), [Hugging
   Face](https://huggingface.co) and [Hacker News](https://news.ycombinator.com) (search
   by [Algolia](https://hn.algolia.com)). Thank you to arXiv for use of its

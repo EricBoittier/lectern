@@ -39,6 +39,7 @@ class Term:
     phrase: bool = False
     exact: bool = False
     negated: bool = False
+    raw: str = ""  # as typed, for names such as physics.chem-ph
 
     @property
     def text(self) -> str:
@@ -153,7 +154,7 @@ def parse(raw: str | Query, today: date | None = None) -> Query:
             exact = match.group("phrase") is None and value.startswith("'")
             words = tuple(re.findall(r"\w+", value))
             if words:
-                terms.append(Term(words, key, match.group("phrase") is not None, exact, bool(match.group("neg"))))
+                terms.append(Term(words, key, match.group("phrase") is not None, exact, bool(match.group("neg")), value))
         elif not value.strip():
             continue
         elif key in ("date", "year"):
