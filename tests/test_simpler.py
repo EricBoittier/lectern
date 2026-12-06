@@ -142,7 +142,7 @@ async def test_comma_always_opens_the_one_settings_screen(app):
         settings = app.screen
         assert isinstance(settings, SettingsScreen)
         names = [o.id for o in settings.query_one("#sections")._options]
-        assert names == ["notes", "library", "tabs", "symbols", "arxiv", "mail", "playground", "language", "news", "images"]
+        assert names == ["notes", "library", "tabs", "symbols", "arxiv", "mail", "playground", "language", "news", "images", "media", "trends"]
         field = settings.query_one("#arxiv-categories", Input)
         field.value = "cs.LG q-bio.NC"
         field.focus()

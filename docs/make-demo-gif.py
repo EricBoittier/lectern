@@ -32,12 +32,16 @@ os.environ.pop("NVIM", None)
 import resvg_py  # noqa: E402
 from PIL import Image  # noqa: E402
 
-from lectern import aids, browsers, holdings, notebook, paths, sources, websearch  # noqa: E402
+from lectern import aids, blog, browsers, holdings, homefeed, notebook, paths, sources, trends, websearch  # noqa: E402
+from lectern.media import Track  # noqa: E402
 
 # Nothing of the person filming may show: no browser data, no files, Calibre or Zotero.
 browsers.HOME = DATA / "browser-home"
 browsers.is_running = lambda browser: False
 websearch.get_key = lambda engine: None
+# The Feed is filmed with the interests only: no headlines of the day, whatever they are.
+_items_of = homefeed.items_of
+homefeed.items_of = lambda *args, **kwargs: [item for item in _items_of(*args, **kwargs) if item.interest != homefeed.NEWS]
 from lectern.app import LecternApp, ReaderScreen  # noqa: E402
 
 DOCS = Path(__file__).parent
@@ -55,6 +59,13 @@ for key, value in (("library_folders", json.dumps([str(DATA / "files")])), ("lib
     app.catalog.set_meta(key, value)
 (DATA / "files").mkdir()
 app.notes.configure(VAULT, "Reading")
+app.catalog.set_meta(trends.OFF_KEY, "gdelt google")  # word histories from Wikipedia and Google Books only
+(notebook.directory(app.notes)).mkdir(parents=True, exist_ok=True)
+(notebook.directory(app.notes) / "Interests.md").write_text(
+    "# Interests\n\n## Quantum mechanics\nDirac, spinors, entanglement\nin:arxiv in:hn\n\n"
+    "## Victorian novels\nAusten, Brontë, Eliot\nin:hn in:lobsters\n\n## Rust\nborrow checker\nin:lobsters in:hn\n",
+    encoding="utf-8",
+)
 novel = app.catalog.get(1342)
 article = sources.make_book("wikipedia", "en:Dirac equation", "Dirac equation", language="en", subjects="Relativistic wave equation")
 for book in (novel, article):
@@ -141,6 +152,55 @@ async def film() -> None:
             app.open_playground(project, run_now=True)
             await pilot.pause(6)
             snap(3.5, "12-playground-typescript")
+
+        app.action_feed()  # the Feed: what is new around the interests note and the rabbit holes
+        for _ in range(45):
+            await pilot.pause(2)
+            shown = getattr(app.screen, "shown", None)
+            if callable(shown) and len(shown()) >= 25:
+                break
+        await pilot.pause(2)
+        snap(3.5, "13-feed")
+        await pilot.press("escape")
+
+        app.action_word_history("Pride and Prejudice")
+        await pilot.pause(10)
+        await pilot.press("5")
+        await pilot.pause(10)
+        snap(3.5, "14-word-history")
+        await pilot.press("escape")
+
+        app.action_search_pillar(7)  # 🎵 Music & video: what is popular on each of its sources
+        await pilot.pause(12)
+        snap(3.5, "15-music-tab")
+
+        # The queue as it looks while LibriVox plays; no player is started while filming.
+        librivox = "https://archive.org/download/pride_and_prejudice_librivox/prideandprejudice_{:02d}_austen_64kb.mp3"
+        app.player.queue = [Track(librivox.format(n), f"Pride and Prejudice: chapter {n} (LibriVox)") for n in range(1, 5)]
+        app.player.index, app.player.backend, app.player.position, app.player.duration = 0, "mpv", 83.0, 296.0
+        app.player.alive = lambda: True
+        app.player.poll = lambda: None
+        app.action_media_queue()
+        await pilot.pause(1.5)
+        snap(3, "16-music-queue")
+        await pilot.press("escape")
+        app.player.backend = ""
+
+        post = blog.create(blog.directory(VAULT), "Reading Austen with a pacer")
+        app.open_book(novel)
+        await pilot.pause(2)
+        app.catalog.set_meta("blog_last_post", str(post))
+        await pilot.press("space", "n", "b")
+        await pilot.pause(0.8)
+        snap(3, "17-blog-menu")
+        await pilot.press("escape")
+        await pilot.pause(0.3)
+        app.open_book(novel)
+        await pilot.pause(1.5)
+        await pilot.press("i")  # everything about the text: links, notes, highlights, place
+        await pilot.pause(2)
+        snap(3.5, "18-details")
+        await pilot.press("escape")
 
 
 asyncio.run(film())

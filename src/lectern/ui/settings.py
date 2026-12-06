@@ -1,7 +1,8 @@
 """The one settings screen, opened with `,` from anywhere.
 
 A list of sections on the left, the section's fields on the right:
-Notes & vault, Library, Tabs, Symbols, arXiv, Mail, Playground, Wiki language, News sources, Images.
+Notes & vault, Library, Tabs, Symbols, arXiv, Mail, Playground, Wiki language, News sources, Images,
+Music & video, Trends.
 ``↑`` ``↓`` choose a section, ``enter`` or ``tab`` goes into it, ``enter`` in a
 field saves its section, ``esc`` closes.
 """
@@ -19,8 +20,9 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, ContentSwitcher, Input, Label, OptionList, Static
 from textual.widgets.option_list import Option
 
-from lectern import notebook, notes, sources, starts
+from lectern import mediasources, notebook, notes, sources, starts
 from lectern.librarysettings import LibrarySettings
+from lectern.mediascreen import MediaSettings
 from lectern.ui import symbols
 from lectern.ui import tabs as source_tabs
 
@@ -35,6 +37,8 @@ SECTIONS = {
     "language": "Wiki language",
     "news": "News sources",
     "images": "Images",
+    "media": "Music & video",
+    "trends": "Trends",
 }
 PLAYGROUND_KEY = "playground_folder"
 
@@ -68,6 +72,8 @@ class TabsEditor(OptionList):
                 label.append(f"  of {source_tabs.name(source_tabs.category_of(tab) or '')} (s joins)", style="dim italic")
             if tab == source_tabs.NEEDS_ACCOUNT:
                 label.append("  once a mail account exists", style="dim italic")
+            if tab == mediasources.CATEGORY and not mediasources.has_youtube():
+                label.append("  (+ YouTube, with yt-dlp on the PATH)", style="dim italic")
             self.add_option(Option(label, id=tab))
         if keep is not None and self.tabs:
             self.highlighted = max(0, min(keep, len(self.tabs) - 1))
@@ -205,6 +211,13 @@ class SettingsScreen(ModalScreen[bool]):
                         yield from self._news_fields()
                     with VerticalScroll(id="images"):
                         yield from self._image_fields()
+                    with VerticalScroll(id="media"):
+                        yield Label("Music & video", classes="heading")
+                        yield MediaSettings()
+                    with VerticalScroll(id="trends"):
+                        from lectern import trendscreen
+
+                        yield from trendscreen.settings_fields(get)
 
     def _news_fields(self) -> ComposeResult:
         from lectern import frontpages, social
@@ -338,6 +351,8 @@ class SettingsScreen(ModalScreen[bool]):
             self.save_news(field)
         elif field.startswith("img-"):
             self.save_images(field)
+        elif field.startswith("trends-"):
+            self.save_trends()
         elif field == "wiki-language":
             self.save_language(event.value)
 
@@ -410,6 +425,16 @@ class SettingsScreen(ModalScreen[bool]):
         for key in [key for key in found if key and any(source in newsdesk.SOURCES for source in (key[0] if isinstance(key[0], tuple) else (key[0],)))]:
             del found[key]  # listed again with the new settings
         app.notify("News sources saved")
+
+    def save_trends(self) -> None:
+        from lectern import trendscreen
+
+        trendscreen.save_settings(self)
+
+    @on(Checkbox.Changed, ".trends-source")
+    def _on_trends_source(self, event: Checkbox.Changed) -> None:
+        event.stop()
+        self.save_trends()
 
     @on(Checkbox.Changed, "#news-nsfw")
     def _on_nsfw(self, event: Checkbox.Changed) -> None:

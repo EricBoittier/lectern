@@ -40,7 +40,7 @@ from textual.worker import get_current_worker
 
 from lectern import (
     activity, aids, backdrop, citation, code, diary, documents, editor, feeds, font, fontpicker, github, graphics, gutenberg, holdings, images, leader, library, net, notebook, notes,
-    mail, pageimages, paths, preview, randoms, readingthemes, sources, starts, text, theme, themepicker, zotero,
+    mail, media, mediasources, pageimages, paths, preview, randoms, readingthemes, social, sources, starts, text, theme, themepicker, zotero,
 )
 from lectern import query as queries
 from lectern import quicknote, vault as vaults, vaultpicker
@@ -50,12 +50,17 @@ from lectern.catalog import Book, Catalog, connect
 from lectern.notespanel import NotesPanel
 from lectern.picker import Item, PickerScreen, fuzzy
 from lectern.browserscreen import BrowserActions
+from lectern.blogscreen import BlogActions
+from lectern.feedscreen import FeedActions
 from lectern.imageactions import ImageActions
 from lectern.imagegrid import ImageGrid
+from lectern.infoscreen import InfoScreen
 from lectern.mailscreen import MailActions
+from lectern.mediascreen import MediaActions
 from lectern.playgroundscreen import PlaygroundActions
 from lectern.shelf import Shelf
 from lectern.terminal import TerminalPane
+from lectern.trendscreen import TrendsActions
 from lectern.ui import symbols
 from lectern.ui import tabs as source_tabs
 from lectern.ui.interface import Interface
@@ -67,6 +72,7 @@ CATALOG_MAX_AGE = timedelta(days=7)
 SHELF_KIND = "shelf"  # kind:shelf in the Library tab lists the shelf
 # The Wiki tab searches Wikipedia and Gutenberg's catalogue; kind:wiki or kind:gutenberg keep one.
 WIKI_TAB = "wikipedia"
+QUIT_AGAIN = 2.0  # seconds in which a second q quits
 MIX_GUTENBERG = 10  # Gutenberg's books at most, before Wikipedia's
 
 
@@ -129,7 +135,7 @@ def counts(within: tuple[str, ...], found: dict[str, list[Book]]) -> str:
 
 
 class ActivityBar(Static):
-    """Says what the app is waiting for; when idle, where help is."""
+    """Says what the app is waiting for; when idle, what plays or where help is."""
 
     DEFAULT_CSS = """
     ActivityBar { height: 1; padding: 0 2; color: $accent; text-style: bold; }
@@ -139,6 +145,7 @@ class ActivityBar(Static):
     def __init__(self) -> None:
         super().__init__(IDLE_HINT, markup=False, classes="idle")
         self._shown = ""
+        self._playing = ""
 
     def on_mount(self) -> None:
         self.set_interval(0.1, self._tick)
@@ -147,10 +154,11 @@ class ActivityBar(Static):
         app = self.app
         assert isinstance(app, LecternApp)
         line = app.activities.line()
-        if line != self._shown:
-            self._shown = line
+        playing = app.now_playing()
+        if (line, playing) != (self._shown, self._playing):
+            self._shown, self._playing = line, playing
             self.set_class(not line, "idle")
-            self.update(line or IDLE_HINT)
+            self.update(line or playing or IDLE_HINT)
 
 
 class BookList(OptionList):
@@ -182,7 +190,8 @@ class BookList(OptionList):
             prompt.append(book.short_title)
             if book.authors:
                 prompt.append(f" — {book.authors}", style="dim")
-            if book.source in (*sources.WIKIS, "hn", "github", "hf", "mail") and book.subjects:
+            shown = book.source in (*sources.WIKIS, "hn", "github", "hf", "mail") or mediasources.handles(book.source) or media.archive_kind(book)
+            if shown and book.subjects:  # music and video: length, plays, licence
                 prompt.append(f" — {book.subjects}", style="dim")
             if book.source == sources.LIBRARY:  # where it is: PDF · Zotero · Calibre
                 prompt.append(f"  {sources.holdings.badge(book)}", style="cyan")
@@ -328,45 +337,6 @@ class PreviewPane(VerticalScroll):
         self.scroll_home(animate=False)
 
 
-class InfoScreen(ModalScreen[None]):
-    """Details of a single book."""
-
-    BINDINGS = [Binding("escape,q,i", "dismiss", "Close")]
-
-    DEFAULT_CSS = """
-    InfoScreen { align: center middle; }
-    InfoScreen > VerticalScroll {
-        width: 80; max-width: 95%; height: auto; max-height: 90%;
-        border: round $primary; background: $surface; padding: 1 2;
-    }
-    InfoScreen .title { text-style: bold; }
-    InfoScreen .hint { color: $text-muted; margin-top: 1; }
-    """
-
-    def __init__(self, book: Book, on_shelf: bool) -> None:
-        super().__init__()
-        self.book = book
-        self.on_shelf = on_shelf
-
-    def compose(self) -> ComposeResult:
-        b = self.book
-        rows = [
-            ("Source", sources.NAMES.get(b.source, b.source)),
-            ("Author", b.authors or "—"),
-            ("Language", b.language or "—"),
-            ("Issued", b.issued or "—"),
-            ("Subjects", b.subjects.replace("; ", "\n") or "—"),
-            ("Bookshelves", b.bookshelves.replace("; ", "\n") or "—"),
-            ("URL", b.url),
-            ("On shelf", "yes" if self.on_shelf else "no"),
-        ]
-        with VerticalScroll():
-            yield Static(b.title, classes="title", markup=False)
-            for name, value in rows:
-                yield Static(Text.assemble((f"{name}: ", "bold"), value))
-            yield Static("esc to close", classes="hint")
-
-
 class CatalogScreen(ModalScreen[bool]):
     """Downloads and indexes the catalogue with a progress bar."""
 
@@ -495,6 +465,8 @@ class BookActions(Screen):
         Binding("a", "shelve", "Add to shelf"),
         Binding("i", "info", "Info", show=False),
         Binding("p", "toggle_preview", "Preview"),
+        Binding("W", "app.media_play", "Play (watch or listen)", show=False),
+        Binding("U", "app.media_enqueue", "Add to the queue (up next)", show=False),
         Binding("question_mark", "help", "Search help", show=False),
     ]
 
@@ -1054,7 +1026,7 @@ class NotebookScreen(Screen):
 
 
 class FeedsScreen(Screen):
-    """Manages feed subscriptions."""
+    """Manages feed subscriptions; ``suggest``, a feed to subscribe to (a podcast's), is offered at once."""
 
     TITLE = "Feeds"
 
@@ -1068,6 +1040,10 @@ class FeedsScreen(Screen):
     FeedsScreen OptionList { height: 1fr; margin: 0 1; text-wrap: nowrap; text-overflow: ellipsis; }
     """
 
+    def __init__(self, suggest: str = "") -> None:
+        super().__init__()
+        self.suggest = suggest
+
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
         yield OptionList(id="feeds")
@@ -1077,6 +1053,8 @@ class FeedsScreen(Screen):
     def on_mount(self) -> None:
         self.reload()
         self.query_one(OptionList).focus()
+        if self.suggest and self.suggest not in {feed.url for feed in self.feeds}:
+            self.action_add()
 
     def reload(self) -> None:
         app = self.app
@@ -1095,7 +1073,9 @@ class FeedsScreen(Screen):
                 self.sub_title = "looking for a feed…"
                 self.subscribe(url)
 
-        self.app.push_screen(OpenScreen("Address of a feed, or of a site that has one"), done)
+        suggest, self.suggest = self.suggest, ""
+        prompt = "Subscribe to this podcast's feed? enter subscribes" if suggest else "Address of a feed, or of a site that has one"
+        self.app.push_screen(OpenScreen(prompt, value=suggest), done)
 
     @work(thread=True, exclusive=True)
     def subscribe(self, url: str) -> None:
@@ -1127,11 +1107,24 @@ class FeedsScreen(Screen):
             self.reload()
 
 
+def is_location(text: str) -> bool:
+    """Whether pasted text is something to open rather than words to search for."""
+    if any(c.isspace() for c in text):
+        return False
+    if text.startswith(("http://", "https://", "file://")) or sources.recognise(text) is not None:
+        return True
+    try:
+        return text.startswith(("/", "~")) and Path(text).expanduser().exists()
+    except OSError:
+        return False
+
+
 class MainScreen(BookActions):
     TITLE = "Lectern"
 
     BINDINGS = [
         Binding("slash", "search", "Search"),
+        Binding("F", "app.feed", "Feed"),
         Binding("ctrl+t", "next_source", "Next source", priority=True),
         Binding("t", "next_source", "Next source", show=False),
         Binding("T", "previous_source", "Previous source", show=False),
@@ -1144,10 +1137,10 @@ class MainScreen(BookActions):
         Binding("b", "browse", "Browse Gutenberg", show=False),
         Binding("s", "shelf", "Shelf"),
         Binding("d", "unshelve", "Remove from shelf", show=False),
-        Binding("r", "refresh", "Refresh catalogue", show=False),
+        Binding("r", "refresh", "Refresh", show=False),
         Binding("ctrl+r", "random", "Random texts", show=False),
         *(Binding(str(n), f"app.tab_number({n})", f"Source tab {n}", show=False) for n in range(1, 10)),
-        Binding("q", "app.quit", "Quit"),
+        Binding("q", "app.quit_twice", "Quit (qq)"),
     ]
 
     DEFAULT_CSS = """
@@ -1174,6 +1167,7 @@ class MainScreen(BookActions):
         self._mix: list[Book] = []  # Gutenberg's books to show first in the Wiki tab
         self._within: tuple[str, ...] = ()  # the sources the latest search went to
         self._hinted = False  # "/ searches" said once
+        self._fresh = False  # r: the next start page skips the one kept on disk
 
     @property
     def members(self) -> tuple[str, ...]:
@@ -1239,7 +1233,7 @@ class MainScreen(BookActions):
         """The status line's name of what is searched: "💻 Code", "🐙 GitHub" (narrowed), "Wikipedia (en)"."""
         app = self.app
         assert isinstance(app, LecternApp)
-        tab = self.source if within in (self.members, images.usable(self.members)) else within[0]
+        tab = self.source if len(within) > 1 or within in (self.members, images.usable(self.members)) else within[0]  # in:music: the tab
         out = source_tabs.label(tab) if tab in source_tabs.CATEGORIES else f"{symbols.icon(tab)} {sources.NAMES.get(tab, tab)}".strip()
         if len(within) == 1 and within[0] in sources.WIKIS:
             out += f" ({app.wiki_language})"
@@ -1425,11 +1419,13 @@ class MainScreen(BookActions):
         if not keep:
             self.sub_title = f"{name} · {symbols.busy()} loading"
             self.query_one(BookList).show_message(f"Loading {name}…")
-        self.load_start(self._request, self._key_of(within), topics, app.wiki_language, subscriptions, name, key, keep)
+        fresh, self._fresh = self._fresh, False
+        self.load_start(self._request, self._key_of(within), topics, app.wiki_language, subscriptions, name, key, keep, fresh)
 
     @work(thread=True, exclusive=True, group="search")
     def load_start(
         self, request: int, source: str | tuple[str, ...], topics: list[str], language: str, subscriptions: list[feeds.Feed], name: str, key: tuple, keep: bool,
+        fresh: bool = False,
     ) -> None:
         worker = get_current_worker()
 
@@ -1446,7 +1442,7 @@ class MainScreen(BookActions):
         pages: dict[str, starts.Start] = {}
 
         def page(one: str) -> list[Book]:
-            pages[one] = starts.cached_page(one, topics, language, tick, subscriptions, warn)
+            pages[one] = starts.cached_page(one, topics, language, tick, subscriptions, warn, fresh=fresh)
             return pages[one].books
 
         def partial(found: dict[str, list[Book]]) -> None:
@@ -1607,7 +1603,9 @@ class MainScreen(BookActions):
         self.app.push_screen(OpenScreen("Read a web page, PDF, EPUB, DOI or arXiv number"), done)
 
     def action_feeds(self) -> None:
-        self.app.push_screen(FeedsScreen())
+        """f: the feeds; in a podcast's episodes, its feed is offered to subscribe to."""
+        listed = self._within == (mediasources.PODCASTS,)
+        self.app.push_screen(FeedsScreen(mediasources.feed_in(self.query_one("#query", Input).value) if listed else ""))
 
     def on_screen_resume(self) -> None:
         app = self.app
@@ -1757,6 +1755,21 @@ class MainScreen(BookActions):
         inp.focus()
         inp.select_all()
 
+    def on_paste(self, event: events.Paste) -> None:
+        """A paste on the list or the image grid: an address, DOI, arXiv number or file opens;
+        other words go into the search box and are searched for."""
+        box = self.query_one(Input)
+        text = event.text.strip()
+        if box.has_focus or not text:
+            return  # the search box takes it itself
+        event.stop()
+        if is_location(text):
+            self.app.open_location(text)  # type: ignore[attr-defined]
+            return
+        box.value = " ".join(text.split())
+        box.focus()
+        self.refresh_results()
+
     def action_browse(self) -> None:
         self.app.push_screen(BrowseScreen())
 
@@ -1764,7 +1777,21 @@ class MainScreen(BookActions):
         self.app.action_open_shelf()  # type: ignore[attr-defined]
 
     def action_refresh(self) -> None:
-        self.app.push_screen(CatalogScreen(), self.app._after_catalog)  # type: ignore[attr-defined]
+        """r: the tab again, fresh from its sources (nothing kept in memory or on disk is shown);
+        where Gutenberg is searched, its catalogue is downloaded again too, in the background."""
+        app = self.app
+        assert isinstance(app, LecternApp)
+        app.found.clear()
+        app.start_reasons.clear()
+        social.clear_cache()
+        self._fresh = True
+        self._stop_timer()
+        self.refresh_results()
+        if sources.GUTENBERG in self.members or source_tabs.mixes_gutenberg("", self.members):
+            app.background_refresh()
+            app.notify("Refreshing this tab and the Gutenberg catalogue", timeout=2)
+        else:
+            app.notify("Refreshing this tab", timeout=2)
 
 
 class BrowseScreen(BookActions):
@@ -3007,7 +3034,7 @@ class ReaderScreen(Screen):
 # --------------------------------------------------------------------------
 
 
-class LecternApp(WorkspaceActions, BrowserActions, ImageActions, PlaygroundActions, MailActions, Interface, App[None]):
+class LecternApp(FeedActions, WorkspaceActions, BrowserActions, ImageActions, BlogActions, PlaygroundActions, MailActions, MediaActions, TrendsActions, Interface, App[None]):
     TITLE = "Lectern"
     CSS = """
     Screen { layers: base leader; }
@@ -3060,9 +3087,11 @@ class LecternApp(WorkspaceActions, BrowserActions, ImageActions, PlaygroundActio
 
         newsdesk.configure(self.catalog.get_meta)  # Settings › News; X joins News when it has a token
         images.configure(self.catalog.get_meta)  # Settings › Images: sources switched off, 4chan's boards, keys
+        mediasources.configure()  # YouTube joins Music & video when yt-dlp is on the PATH
         fontpicker.on_start(self, self._write)
         self._apply_theme()
         self.push_screen(MainScreen())
+        self.start_feed()  # the Feed, home, above the lists
         self.start_workspace()  # the tabs of open items, those of last time not loaded yet
         self.update_backdrop()
         if self.catalog.is_empty():
@@ -3123,6 +3152,8 @@ class LecternApp(WorkspaceActions, BrowserActions, ImageActions, PlaygroundActio
     # -- book actions ------------------------------------------------------
 
     def open_book(self, book: Book, paragraph: int | None = None) -> None:
+        if self.media_open(book, paragraph):  # music or video: played, not read
+            return
         picture = images.result_of(book)
         if picture is not None:  # an image of the Images tab: the viewer, with its licence
             from lectern import imageview
@@ -3134,8 +3165,11 @@ class LecternApp(WorkspaceActions, BrowserActions, ImageActions, PlaygroundActio
             # the list shows what is inside; its README entry is the text
             if book.title != "README":
                 listing = book.key.removeprefix("repo:")
+        listing = listing or mediasources.listing(book)  # a podcast: its episodes
         if listing and isinstance(self.screen, MainScreen):
             self.screen.descend(listing, book.source)
+            if book.source == mediasources.PODCASTS:
+                self.notify("Episodes, newest first: enter plays, U queues, f subscribes, backspace goes back", timeout=5)
             return
         if self.show_open_text(book, paragraph):
             return  # its tab was open already
@@ -3149,8 +3183,11 @@ class LecternApp(WorkspaceActions, BrowserActions, ImageActions, PlaygroundActio
             if worker.is_cancelled:
                 raise net.Cancelled
 
-        from lectern import imageview
+        from lectern import imageview, media
 
+        if media.track_for(value):  # music or video: played
+            self.call_from_thread(self.media_location, value)
+            return
         if imageview.looks_like_image(value):
             self.call_from_thread(self.push_screen, imageview.ImageScreen(value.strip()))
             return
@@ -3180,7 +3217,8 @@ class LecternApp(WorkspaceActions, BrowserActions, ImageActions, PlaygroundActio
         self.open_book(book)
 
     def show_info(self, book: Book) -> None:
-        self.push_screen(InfoScreen(book, self.shelf.contains(book.id)))
+        """Everything known of a text: its links, notes and reading, each line to act on."""
+        self.push_screen(InfoScreen(book))
 
     @on(events.AppFocus)
     def _regained_focus(self) -> None:
@@ -3655,6 +3693,8 @@ class LecternApp(WorkspaceActions, BrowserActions, ImageActions, PlaygroundActio
             section = "library"
         if not section and isinstance(self.screen, MainScreen) and all(images.handles(m) for m in self.screen.members):
             section = "images"
+        if not section and isinstance(self.screen, MainScreen) and all(mediasources.handles(m) for m in self.screen.members):
+            section = "media"
         self.push_screen(SettingsScreen(section), self._after_settings)
 
     def _after_settings(self, changed: bool | None = None) -> None:
@@ -4052,9 +4092,21 @@ class LecternApp(WorkspaceActions, BrowserActions, ImageActions, PlaygroundActio
     def action_reading_log(self) -> None:
         self.update_reading_log()
 
+    _quit_asked = 0.0  # when q last asked "again to quit?"
+
+    async def action_quit_twice(self) -> None:
+        """q on the lists and the Feed: quit when pressed again within QUIT_AGAIN seconds."""
+        now = time.monotonic()
+        if now - self._quit_asked < QUIT_AGAIN:
+            await self.action_quit()
+            return
+        self._quit_asked = now
+        self.notify("Press q again to quit (esc on the Feed goes back to the lists)", timeout=QUIT_AGAIN)
+
     async def action_quit(self) -> None:
         self.update_reading_log(quiet=True)
         self.workspace.save()  # the open tabs, with their places, for next time
+        self.stop_media()  # no player is left playing
         await super().action_quit()
 
     def _current_note(self) -> Path | None:

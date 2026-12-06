@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 from lxml import etree
 
-from lectern import docs, feeds, images, net, newsdesk, papers, paths, remote, sources
+from lectern import docs, feeds, images, mediasources, net, newsdesk, papers, paths, remote, sources
 from lectern import query as queries
 from lectern.catalog import Book
 from lectern.remote import MAX_SEARCH_WAIT, Tick, make_book, no_tick
@@ -102,8 +102,9 @@ def first_page(
     ``deadline`` (seconds), parts not back by then are left out quietly.
     """
     # no rabbit holes in the mailbox or the browsers; nor six searches at once to a search engine or a social site
-    # nor of image sources, whose searches cost several requests each
-    wanted = _topics(topics) if source not in (sources.MAIL, sources.WEBSEARCH, sources.BROWSER, *newsdesk.SOURCES, *images.NAMES) else []
+    # nor of image sources, whose searches cost several requests each, nor of music and video
+    quiet = (sources.MAIL, sources.WEBSEARCH, sources.BROWSER, *newsdesk.SOURCES, *images.NAMES, *mediasources.SOURCES)
+    wanted = _topics(topics) if source not in quiet else []
     if source in SLOW:
         wanted = wanted[:SLOW_TOPICS]
     messages: list[str] = []  # collected from the workers, told in this thread
@@ -176,11 +177,13 @@ def cached_page(
     tick: Tick = no_tick,
     subscriptions: list[feeds.Feed] | None = None,
     warn: Callable[[str], None] = lambda message: None,
+    fresh: bool = False,
 ) -> Start:
     """The start page for a tab, quickly: the one kept from last time, if any, else one made
-    within DEADLINE seconds. Either way a complete page is made in the background for next time."""
+    within DEADLINE seconds. Either way a complete page is made in the background for next time.
+    ``fresh`` (the r key) passes over the kept one."""
     path = _cache_file(source, topics, language)
-    kept = _load(path) if time.time() - _mtime(path) < CACHE_AGE else None
+    kept = _load(path) if not fresh and time.time() - _mtime(path) < CACHE_AGE else None
 
     def refresh() -> None:
         try:
@@ -282,6 +285,8 @@ def _popular(
     if source in DEFAULT_REASONS:
         return [(book, DEFAULT_REASONS[source]) for book in sources.search(source, "", language, tick, subscriptions, warn)]
     with net.client() as http:
+        if mediasources.handles(source):  # the Archive's most downloaded this week, top podcasts…
+            return mediasources.featured(http, source, tick, warn)
         if source == sources.GUTENBERG:
             return [(book, "most downloaded") for book in gutenberg_search(http, "", tick, pages=2)]
         if source == "wikipedia":  # the Wiki tab: free reading from Wikipedia and Gutenberg

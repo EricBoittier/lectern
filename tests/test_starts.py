@@ -272,3 +272,16 @@ def test_slow_sources_search_fewer_topics(monkeypatch):
     monkeypatch.setattr(starts, "_topic_search", lambda source, topic, *a: asked.append(topic) or [])
     starts.first_page("epmc", ["a", "b", "c", "d", "e"])
     assert asked and len(asked) == starts.SLOW_TOPICS
+
+
+def test_fresh_start_page_passes_over_the_kept_one(monkeypatch, tmp_path):
+    monkeypatch.setenv("LECTERN_DATA", str(tmp_path))
+    monkeypatch.setattr(starts, "_topic_search", lambda *a: [])
+    old, new = make_book("hn", "1", "Old"), make_book("hn", "2", "New")
+    monkeypatch.setattr(starts, "_popular", lambda *a: [(old, "front page")])
+    assert [b.title for b in starts.cached_page("hn", []).books] == ["Old"]
+    monkeypatch.setattr(starts, "_popular", lambda *a: [(new, "front page")])
+    idle = type("Idle", (), {"start": lambda self: None})
+    monkeypatch.setattr(starts, "threading", type("NoThreads", (), {"Thread": staticmethod(lambda **k: idle())}))
+    assert [b.title for b in starts.cached_page("hn", []).books] == ["Old"]  # kept, shown at once
+    assert [b.title for b in starts.cached_page("hn", [], fresh=True).books] == ["New"]  # r: fetched again

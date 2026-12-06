@@ -11,7 +11,7 @@ import re
 import httpx
 from rich.text import Text
 
-from lectern import activity, code, documents, github, gutenberg, htmltext, huggingface, net, news, paths, remote, sources, text
+from lectern import activity, code, documents, github, gutenberg, htmltext, huggingface, media, mediasources, net, news, paths, remote, sources, text
 from lectern.catalog import Book
 
 PARAGRAPHS = 40
@@ -92,6 +92,8 @@ def stored(book: Book) -> str | None:
 
 def needs_network(book: Book) -> bool:
     if paths.book_path(book.id).exists() or stored(book) is not None:
+        return False
+    if media.archive_kind(book) or mediasources.handles(book.source):  # it plays: its details are all there is
         return False
     # an abstract says it all; a wiki's one-line description does not
     return not (book.source in ("arxiv", "epmc") and len(book.summary) > 200)

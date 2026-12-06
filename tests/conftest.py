@@ -99,3 +99,22 @@ def no_image_keys(monkeypatch):
     monkeypatch.setattr(images, "has_key", lambda source: False)
     monkeypatch.setattr(images, "get_key", lambda source: None)
     monkeypatch.setattr(images, "settings", images.Settings())
+
+
+@pytest.fixture(autouse=True)
+def no_feed_home(monkeypatch):
+    """Most tests start on the lists; the Feed's own tests switch it back on."""
+    from lectern import feedscreen
+
+    monkeypatch.setattr(feedscreen, "ENABLED", False)
+
+
+@pytest.fixture(autouse=True)
+def no_yt_dlp(monkeypatch):
+    """YouTube stays out of Music & video unless a test finds yt-dlp for it."""
+    from lectern import mediasources
+
+    monkeypatch.setattr(mediasources, "_which", lambda name: None)
+    mediasources.register_youtube(False)
+    yield
+    mediasources.register_youtube(False)

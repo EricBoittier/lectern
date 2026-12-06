@@ -130,6 +130,10 @@ class Book:
             return newsdesk.web_url(self.source, self.key)
         if self.source in ("web", "mail"):  # mail: an IMAP URL (RFC 5092)
             return self.key
+        from lectern import mediasources
+
+        if mediasources.handles(self.source):  # music or video: the page it is described on
+            return mediasources.web_url(self.key)
         language, _, title = self.key.partition(":")
         return f"https://{language}.{self.source}.org/wiki/{quote(title.replace(' ', '_'))}"
 

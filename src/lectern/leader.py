@@ -29,8 +29,39 @@ PLAYGROUND: Menu = {
     "r": ("run", "playground_run"),
     "t": ("try the code on this page", "try_this"),
 }
+# Music and video, under space m (see mediascreen).
+MEDIA: Menu = {
+    "m": ("play or pause", "media_toggle"),
+    "o": ("play the highlighted (W)", "media_play"),
+    "a": ("add it to the queue (U)", "media_enqueue"),
+    "n": ("next in the queue", "media_next"),
+    "p": ("previous in the queue", "media_previous"),
+    "f": ("forward 10 s", "media_forward"),
+    "b": ("back 10 s", "media_back"),
+    "plus": ("louder", "media_louder"),
+    "minus": ("quieter", "media_quieter"),
+    "q": ("the queue", "media_queue"),
+    "s": ("stop", "media_stop"),
+    "c": ("clear the queue", "media_clear"),
+    "comma": ("player settings", "media_settings"),
+}
+# The blog (see blogscreen), under space n b.
+BLOG: Menu = {
+    "n": ("new post", "blog_new"),
+    "l": ("posts: pick one or start one", "blog_pick"),
+    "b": ("back to the post", "blog_post"),
+    "q": ("quote paragraph into the post", "blog_quote"),
+    "i": ("insert the highlighted image", "blog_image"),
+    "m": ("insert audio or video", "blog_media"),
+    "t": ("link to this text", "blog_link"),
+    "p": ("preview this post", "blog_preview"),
+    "e": ("export the site", "blog_export"),
+    "o": ("open the site in the browser", "blog_open_site"),
+    "comma": ("blog settings", "blog_settings"),
+}
 READER: Menu = {
     "x": ("this text", {
+        "v": ("music & video", MEDIA),  # space m elsewhere; the reader has ten entries already
         "s": ("outline", "outline"),
         "l": ("look up word", "lookup"),
         "a": ("read aloud", {
@@ -49,6 +80,7 @@ READER: Menu = {
         "p": ("email this paragraph", "mail_selection"),
         "n": ("email the notes of this text", "mail_notes"),
         "h": ("message as HTML in browser", "mail_open_html"),
+        "w": ("word history (trends)", "word_history"),
     }),
 }
 COMMON: Menu = {
@@ -75,6 +107,7 @@ COMMON: Menu = {
         "l": ("links in this note", "follow_link"),
         "O": ("open this note in Obsidian", "obsidian_note"),
         "m": ("email the notebook note", "mail_notebook"),
+        "b": ("blog", BLOG),
     }),
     "c": ("cite", {
         "t": ("BibTeX of this text", "cite_text"),
@@ -109,7 +142,9 @@ COMMON: Menu = {
         "q": ("quote paragraph into the chat", "quote_to_chat"),
     }),
     "g": ("go to", {
-        "h": ("the lists (home)", "home"),
+        "h": ("home: the feed, else the lists", "home"),
+        "e": ("the feed", "feed"),
+        "i": ("interests (the Feed's note)", "interests"),
         "s": ("shelf (in the Library)", "open_shelf"),
         "c": ("calendar", "calendar"),
         "f": ("feeds", "feeds"),
@@ -119,6 +154,7 @@ COMMON: Menu = {
         "m": ("mail", "source('mail')"),
         "a": ("agenda", "agenda"),
         "p": ("playground", PLAYGROUND),
+        "T": ("trends: hot now, word history", "trends"),
         **TABS,  # the tabs of open items (see workspace)
     }),
     "a": ("appearance", {
@@ -223,7 +259,7 @@ READER_ALIASES: Menu = {
 }
 # Only in the lists of the main screen.
 _SOURCE_KEYS = {
-    "papers": "p", "code": "c", "news": "n", "reference": "r", "web": "o", "images": "i",
+    "papers": "p", "code": "c", "news": "n", "reference": "r", "web": "o", "images": "i", "media": "v",
     "gutenberg": "g", "wikipedia": "w", "wikisource": "s", "wikibooks": "b", "archive": "a", "arxiv": "x",
     "epmc": "e", "hn": "h", "github": "G", "hf": "H", "feeds": "f", "docs": "d", "library": "l", "mail": "m",
     "websearch": "W", "browser": "B",
@@ -264,7 +300,7 @@ MAIN_ALIASES: Menu = {
     "R": ("a few texts at random", "random"),
 }
 # Where each menu applies, for the lists of keys and commands.
-CONTEXTS = [("Everywhere", COMMON), ("Lists", {"g": ("go to", main_go())}), ("Reader", READER)]
+CONTEXTS = [("Everywhere", COMMON), ("Lists", {"m": ("music & video", MEDIA), "g": ("go to", main_go())}), ("Reader", READER)]
 ALIAS_CONTEXTS = [("Everywhere", ALIASES), ("Lists", {**MAIN_ALIASES, "t": ("source tab", source_menu())}), ("Reader", READER_ALIASES)]
 
 
@@ -325,6 +361,8 @@ def menu_for(reading: bool, main: bool = False, holders: tuple = ()) -> Menu:
     """
     parts = [READER] if reading else []
     parts.append(COMMON)
+    if not reading:  # the reader has ten entries already: there it is space x v
+        parts.append({"m": ("music & video", MEDIA)})
     if main:
         parts.append({"g": ("go to", main_go(holders))})
     return prune(merge(*parts), holders)

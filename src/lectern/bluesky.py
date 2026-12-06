@@ -83,7 +83,8 @@ def _who(author: dict) -> str:
 def post_book(post: dict) -> Book:
     text = (post.get("record") or {}).get("text", "")
     card = _external(post)
-    title = text.split("\n", 1)[0][:140] or card.get("title") or "(a post without text)"
+    first = text.split("\n", 1)[0][:140]
+    title = (first if len(first.strip(" .…-–—")) >= 3 else "") or card.get("title") or first or "(a post without text)"
     note = social.counts(likes=post.get("likeCount"), reposts=post.get("repostCount"), replies=post.get("replyCount"))
     return make_book(
         SOURCE, post["uri"], title, authors=_who(post.get("author") or {}), subjects=note,

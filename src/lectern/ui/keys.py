@@ -18,6 +18,7 @@ from lectern import leader
 CONTEXT_NAMES = {
     "LecternApp": "Everywhere",
     "MainScreen": "Lists",
+    "FeedScreen": "Feed",
     "ReaderScreen": "Reader",
     "BrowseScreen": "Browse Gutenberg",
     "ShelfScreen": "Shelf",
@@ -28,6 +29,7 @@ CONTEXT_NAMES = {
     "BookView": "Text",
     "ReadingScreen": "Reading aids",
     "BibtexScreen": "BibTeX",
+    "InfoScreen": "Details",
     "NotebookScreen": "Notebook",
 }
 KEY_NAMES = {
@@ -122,7 +124,7 @@ def _subclasses(cls: type) -> list[type]:
 
 def binding_classes() -> list[type]:
     """Lectern's screens and widgets that have keys, without abstract bases."""
-    import lectern.app  # noqa: F401 - defines most of them
+    from lectern import app, feedscreen  # noqa: F401 - they define the screens
 
     classes = [c for c in dict.fromkeys(_subclasses(DOMNode)) if c.__module__.startswith("lectern") and _own_bindings(c)]
     # A base whose keys every subclass repeats (BookActions) is not a place of its own.

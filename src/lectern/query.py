@@ -10,6 +10,9 @@
     era:1800..1850             the author was alive then (Gutenberg only)
     sort:new  sort:old  sort:title
     kind:any                   Internet Archive: magazines, comics etc. too
+    kind:audio  kind:video     Internet Archive: recordings or films, to play;
+                               Music & video: its audio or video sources (in:music too)
+    in:podcast  in:peertube  in:yt  in:librivox   Music & video: one of its sources
     kind:pr issue commit user  GitHub; kind:model dataset space paper  Hugging Face
     kind:shelf  kind:pdf epub zotero calibre notes   Library: the shelf, or one kind
     kind:gutenberg  kind:wiki  the Wiki tab: only Gutenberg's books, or only Wikipedia

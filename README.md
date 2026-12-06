@@ -14,6 +14,8 @@ notes that live in Neovim and Obsidian.
 
 ## What it does
 
+- **A feed to open on** — what is new around your rabbit holes and the interests you
+  list in a note, mixed with the news, ranked without any AI.
 - **One search box, many sources** — Project Gutenberg, Wikipedia, Wikisource,
   Wikibooks, the Internet Archive, arXiv, Europe PMC, Hacker News, Reddit, Bluesky,
   Mastodon, Lobsters, Lemmy, dev.to, news front pages, GitHub, Hugging Face, RSS feeds,
@@ -24,6 +26,8 @@ notes that live in Neovim and Obsidian.
 - **Notes** — highlights in four colours, mirrored both ways to one Markdown file per
   text, with your own Neovim running beside the page.
 - **Previews** — a summary or the opening lines of whatever is highlighted.
+- **Trends** — what is hot now on Google, Wikipedia, Mastodon and Bluesky, merged; a word's
+  history in page views, news and books, as sparklines.
 - **Familiar hands** — Vim keys, a which-key menu, Telescope-like pickers, Flash
   jumps.
 - **Reading aids** — emphasised word starts, coloured syllables, quiet function words,
@@ -46,12 +50,45 @@ uv tool install .                # puts `lectern` on your PATH
 ```
 
 The first start downloads the Gutenberg catalogue (6 MB); `esc` lets that go on in
-the background. It is refreshed weekly, or with `r`. When gutenberg.org is down,
-its pglaf.org mirrors are used.
+the background. It is refreshed weekly, or with `r` (which also fetches the tab again
+from its sources). When gutenberg.org is down, its pglaf.org mirrors are used.
 
 **On macOS, keep the repository out of iCloud** (Documents and Desktop are often
 synced). iCloud marks `.venv` as hidden, which makes Python ignore the editable
 install (`No module named 'lectern'`), and it can duplicate files inside `.git`.
+
+## Feed
+
+The Feed is one stream of what is new around your interests, then the news. `F` in
+the lists (or `space g e`) shows it; `/` goes back down to the tabs and the search
+box. Lectern opens on the lists; `H` on the Feed makes it open there instead, and
+makes it home (`space g h`), and `H` again undoes that.
+
+- **Interests** come from your rabbit holes and from `Interests.md` at the top of
+  the notebook folder (`e` makes it from a template and opens it in your editor).
+  Hacker News, the front pages and your RSS feeds are read too, and what matches no
+  interest still comes, as news.
+
+  ```
+  ## Protein folding                   a heading (## or deeper) is an interest;
+  alphafold, structure prediction      the lines below it add words that match it
+  in:arxiv in:hn r/bioinformatics      where to search: any in: of the search box, subreddits
+  @someone                             a person, matched against authors
+
+  - Rust: borrow checker, async  in:lobsters    a bullet is one too; words after the colon
+  - Climate policy -coal                        -word leaves out what mentions it
+  ```
+
+  Without an `in:`, an interest is searched on Hacker News and arXiv.
+- **Ranking**: relevance to the interest, times freshness (halved every 36 hours),
+  times the source's weight. No interest and no source holds more than 2 of any 10
+  items in a row.
+- **Rows** say the title, then where, how old and which interest; the preview shows
+  the highlighted one and `enter` reads it.
+- **Read**: what you open is remembered (scrolling past is not reading), and the Feed
+  lists only what is unread; `u` lists everything.
+- **Refresh**: the feed of last time shows at once and is renewed in the background
+  when older than half an hour; `r` fetches everything again.
 
 ## Search
 
@@ -69,6 +106,9 @@ after:2020  before:2024-06
 era:1800..1850             the author was alive then (Gutenberg only)
 sort:new  sort:old  sort:title
 kind:any                   Internet Archive: magazines, comics etc. too
+kind:audio  kind:video     Internet Archive: recordings or films, to play;
+                           Music & video: its audio or video sources (in:music too)
+in:podcast  in:peertube  in:yt  in:librivox   Music & video: one of its sources
 kind:pr issue commit user  GitHub; kind:model dataset space paper  Hugging Face
 owner/name  owner/name/folder  owner/name kind:pr   browse a GitHub repository
 ```
@@ -84,7 +124,8 @@ dates; use `era:` for when the author lived.
   split into chapter pages are downloaded whole, at most one per second to respect
   Wikimedia's limits (Dracula takes two minutes).
 - **Internet Archive** — freely downloadable items with a text, mostly OCR. Comics,
-  magazines, game guides and the like are left out without `kind:any`.
+  magazines, game guides and the like are left out without `kind:any`. `kind:audio` and
+  `kind:video` list recordings and films instead, which play (see Music and video).
 - **arXiv** — searched through DataCite, where arXiv registers its papers (the newest
   take a day or two to appear; `ctrl+o` opens them by number at once). `subject:` takes
   a category such as `cs.LG`. The HTML version is shown if there is one, else the text
@@ -179,16 +220,18 @@ dates; use `era:` for when the author lived.
 - **Start pages** — before a search, each tab shows what it finds for your rabbit holes,
   then what is popular there: Gutenberg's and the Archive's most downloaded, Wikipedia's
   featured and most read, featured works of Wikisource and Wikibooks, new arXiv papers
-  in the categories of Settings › arXiv (cs.LG and cs.AI until you choose), the manuals of Docs.
+  in the categories of Settings › arXiv (cs.LG and cs.AI until you choose), the manuals of Docs,
+  and for Music & video the Archive's most downloaded this week, top podcasts and more.
 - **`ctrl+r`** — a few texts at random from the tab's index (every source of a category).
 - **Tabs are categories** — 📚 Library · 📄 Papers (arXiv + Europe PMC) · 💻 Code (GitHub +
   Hugging Face) · 📰 News (Feeds, Hacker News, Reddit, Lobsters, Bluesky, Mastodon, Lemmy,
   dev.to, Front pages) · 📖 Reference (Wikipedia, with Gutenberg's
-  books mixed in, + Docs) · 🖼 Images (see [Images](#images)) · 🌐 Web (web search + browser) ·
-  📧 Mail, once there is an account.
+  books mixed in, + Docs) · 🖼 Images (see [Images](#images)) · 🎵 Music & video (see
+  [Music & video tab](#music--video-tab)) · 🌐 Web (web search + browser) · 📧 Mail, once there is an account.
   A category searches its sources at once and shows each as it answers, a badge per row
   (📑 arXiv 🧬 PMC 🐙 GitHub 🤗 HF 📡 feed 🟧 HN 👽 Reddit 🦞 Lobsters 🦋 Bluesky 🐘 Mastodon
-  🐭 Lemmy 🔧 dev.to 🌍 front pages 🐦 X W Wikipedia 📗 Gutenberg 📘 Docs 🔎 web 🧭 browser);
+  🐭 Lemmy 🔧 dev.to 🌍 front pages 🐦 X W Wikipedia 📗 Gutenberg 📘 Docs 🔎 web 🧭 browser
+  🏺 Internet Archive 🔊 Openverse audio 🎼 Commons media 📺 PeerTube 🎧 podcast 🎬 YouTube);
   the status line counts them (`💻 Code · 🐙 12 · 🤗 8 · 1.2s`). `in:hn` (or `kind:hn`,
   `in:github`, `in:pmc`, `in:wiki`, `in:pg`, `in:reddit`, `in:bsky`…) keeps one source. Settings › Tabs shows, hides
   and orders the tabs; `s` there splits a category into its own sources' tabs (or joins them
@@ -202,13 +245,23 @@ dates; use `era:` for when the author lived.
 
 ## Keys
 
+**Feed**
+
+- `enter` read, `a` add to shelf, `i` details, `p` preview, `j` `k` move
+- `esc` or `F` back to the lists, `/` into the search box, `1`–`9` the tab of that number
+- `r` refresh, `u` unread or all, `e` edit your interests, `H` open booky here (or not),
+  `qq` quit
+
 **Lists**
 
 - `enter` read, `a` add to shelf, `i` details, `p` preview
-- `ctrl+t` `t` `T` switch source, `/` search, `?` search help
+- `W` play what is highlighted (watch or listen), `U` add it to the queue (up next)
+- `ctrl+t` `t` `T` switch source, `/` search, `?` search help, `F` the Feed
+- paste an address, DOI, arXiv number or file to open it, or words to search for them
 - `ctrl+o` open anything, `f` feeds, `b` browse Gutenberg, `s` the shelf (in the
   Library tab), `ctrl+r` a few texts at random from this tab
-- `l` wiki language, `,` settings, `r` refresh the catalogue, `q` quit
+- `l` wiki language, `,` settings, `r` refresh the tab from its sources (and the
+  catalogue, where Gutenberg is searched), `qq` quit (`ctrl+q` at once)
 - `1`–`9` the tabs (categories), numbered when there is room; a click on a tab works too
 - Keys on the list are commands; `/` goes to the search box (a letter that does nothing
   says so once, rather than typing). In the box, `enter` searches and returns to the list,
@@ -250,6 +303,20 @@ dates; use `era:` for when the author lived.
   to the editor. `O` opens the note in Obsidian.
 - `a` shelf, `i` details, `r` download again, `q` back
 
+**Details** (`i` in the Feed, the lists and the reader)
+
+- One place for what booky knows of a text, under its title, authors, source, date,
+  language and tags. **Links**: its page; its DOI, arXiv, PMC, Gutenberg or wiki form;
+  what a post links to; what it plays; the saved copy and the first links in it.
+  **Notes**: its note, its highlights by colour and the first quotes, and the notebook
+  notes, AI chats and blog posts that mention it (its address, a `[[link]]` to its title
+  or note, its citation key). **Reading**: the shelf, the last place, its tab or rabbit
+  hole, its citation key (Zotero's if it is there). Read from the app's own files only;
+  the notes fill in a moment later.
+- `enter` does the line's thing: reads a link here, opens a note in the editor (beside
+  the text in the reader), jumps to a highlight, plays; `o` the browser, Obsidian or the
+  Finder; `y` copies the address, path or quote; `a` shelf or off it; `esc` `q` `i` close
+
 **Space opens a menu** of at most ten entries:
 
 - `space f` find: `f` saved texts, `g` grep them, `w` grep the selection, `r` recent,
@@ -258,7 +325,7 @@ dates; use `era:` for when the author lived.
 - `space j` jot a quick note into today's daily note
 - `space n` notes: `q` quote the paragraph into the notebook, `o` rabbit holes and notes,
   `h` this rabbit hole, `n` back to the note, `d` today's daily note, `r` reading log,
-  `l` links in this note, `O` open it in Obsidian, `m` email it
+  `l` links in this note, `O` open it in Obsidian, `m` email it, `b` the blog (below)
 - `space c` cite: BibTeX of `t` this text, `s` the shelf, `a` everything; `z` `Z` to
   Zotero, `f` find in Zotero, `m` email the BibTeX
 - `space o` open / web: `o` a URL, DOI or arXiv number (and, once there, `w` web
@@ -268,13 +335,17 @@ dates; use `era:` for when the author lived.
 - `space g` go to: `h` the lists, `s` the shelf, `l` library, `c` calendar, `a` agenda,
   `m` mail, `f` feeds, `r` the last text, `p` playground (`p` back, `o` projects, `n`
   new, `r` run, `t` try the code on this page); in the lists `t` and a letter a source tab
-- `space x` (in a text) this text: `s` outline, `l` look up, `a` read aloud, `u` ruler,
+- `space x` (in a text) this text: `v` music and video (as `space m`), `s` outline, `l` look up, `a` read aloud, `u` ruler,
   `f` formulas as pictures or text, `e` `E` notes or text in the editor, `m` notes panel,
   `o` its note in Obsidian, `i` details, `r` download again, `p` email the paragraph, `n`
   email its notes, `h` a message as HTML
 - `space a` appearance: `t` colour theme, `f` typeface, `+` `-` `0` text size, `r`
   reading aids, `z` zen mode, `b` background (`t` translucent, `i` image, `p` images of the page, `n`
   next page image, `+` `-` stronger/fainter, `o` off)
+- `space m` music and video: `m` play or pause, `o` play the highlighted, `a` add it to
+  the queue, `n` `p` next and previous, `f` `b` forward and back 10 s, `+` `-` volume, `q`
+  the queue, `s` stop, `c` clear the queue, `,` player settings. In a text the same menu
+  is `space x v` (`space m` there stays the notes panel).
 - `space ?` help: `k` keys and commands, `p` command palette, `s` search syntax, `w`
   the welcome, `,` settings. Inside any menu `?` lists that menu's keys, `backspace`
   goes up a level, and entries can be clicked.
@@ -285,7 +356,8 @@ The keys of earlier versions still work without being shown (`space v`, `space w
 `space a f`), the new meaning wins, and `space o` is now a group: open is `space o o`.
 
 **Settings** — `,` opens one screen with every setting, in sections: Notes & vault,
-Library, Tabs, Symbols, arXiv start page, Mail accounts, Playground and Wiki language.
+Library, Tabs, Symbols, arXiv start page, Mail accounts, Playground, Wiki language, News
+sources, Images, and Music & video.
 
 **Finding any key or command**
 
@@ -410,6 +482,85 @@ picture file's path, from a click or `f` (in selection) on a link in a text, and
 of a text (`space o`, links). A link that does not look like an image but serves one is shown
 too. `o` opens it in the browser, `y` copies its address, `esc` goes back.
 
+## Music and video
+
+Lectern plays with [mpv](https://mpv.io), driven through its IPC socket: audio in the
+background, video in mpv's own window. With [yt-dlp](https://github.com/yt-dlp/yt-dlp) mpv
+plays pages of video sites too (YouTube, Vimeo, v.redd.it, SoundCloud, Bandcamp…).
+`brew install mpv yt-dlp`, or `apt install mpv yt-dlp`.
+
+- What plays: audio and video files (`ctrl+o` with a path, or `lectern song.mp3`), direct media
+  addresses, podcast episodes of feeds, Internet Archive recordings and films (`kind:audio`,
+  `kind:video`; the whole album is queued), and pages of video sites, opened directly or
+  linked from a Reddit or Hacker News post.
+- Nothing plays unasked. Opening music or a video (`enter`, `ctrl+o`, a paste) asks first:
+  `enter` plays, `u` queues, `i` shows the details, `esc` lets it be. A post or a podcast
+  episode that links to media opens as text; `W` (or the play row of `i`) plays what it
+  links to. In lists `W` plays the highlighted item at once and `U` adds it to the
+  queue. `space m` has the controls, `space m q` the queue (`enter` plays a track, `d` takes
+  it out, `c` clears). The line above the footer shows what plays, where it is and its
+  place in the queue.
+- Without mpv, `ffplay` (from ffmpeg) plays files and media addresses, one at a time, with
+  pause but no seeking or volume; failing that, and for video sites without mpv and yt-dlp,
+  the desktop opens them. A message says so.
+- Settings › Music & video: mpv's command (a path, options such as `--volume=70`) and video
+  inside the terminal (`--vo=kitty`, in a kitty window over Lectern; needs kitty's remote
+  control with `listen_on`).
+- The player is stopped when Lectern quits. It never reads the terminal: its input and
+  output go nowhere.
+
+### Music & video tab
+
+🎵 **Music & video** (after 🖼 Images) searches free sources at once; `enter` on a result asks
+to play it, `W` plays at once, `U` queues, `i` shows its details and page. Each row has its length, plays and licence.
+
+- 💿 Internet Archive audio (LibriVox, live music, old radio) and 📼 films: whole items queue
+  as albums · 🔊 Openverse audio (open licences) · 🎼 Wikimedia Commons sounds and films ·
+  📺 PeerTube (SepiaSearch's index of instances; pages play through mpv with yt-dlp) ·
+  🎧 Podcasts (the iTunes directory): `enter` on a show lists its episodes from its feed, newest
+  first, `f` there offers to subscribe, `backspace` goes back · 🎬 YouTube, only with yt-dlp on
+  the PATH (`yt-dlp --flat-playlist`, quietly, in the background).
+- Before a search: the Archive's most downloaded this week (chosen collections), open music
+  of Openverse, Commons' featured and quality media, PeerTube's most viewed this week, Apple's
+  top podcasts. `r` asks again; `ctrl+r` picks at random.
+- `in:music` (or `kind:audio`) keeps the audio sources, `in:video` (or `kind:film`) the video
+  ones, `in:archive` both of the Archive's; `in:podcast`, `in:peertube`, `in:librivox`, `in:commons`,
+  `in:yt` keep one.
+  Settings › Tabs shows, hides, moves or splits it (`s`) like the other categories.
+
+## Trends
+
+📈 **Trends** (`space g T`) lists what is hot now, ranked: topics found by several sources, high
+in their lists and lately, come first. Two lines each: the title, then the sources' badges,
+traffic and age; beside them what each source said and the news it links to.
+
+- 🔍 Google Trends' "Trending now" of a country (its RSS, undocumented: it may change, and
+  some countries are refused) · W Wikipedia's most read articles, in the wiki language ·
+  🐘 a Mastodon instance's trending tags and links · 🦋 Bluesky's trending topics · 📰 names
+  repeated in the titles of Hacker News and the front pages. No keys, no logins.
+- Names are matched loosely (case, accents, punctuation, `#CamelCase`), so `nina chuba` on
+  Google and Nina Chuba on Wikipedia are one topic. "15× usual" is the spike: the last day over
+  the median of the days before.
+- `enter` reads the topic's Wikipedia article or one of its news here, `h` its word history,
+  `/` the word history of any word, `g` the country (default: the locale's, else US), `r` asks
+  again, `o` opens it in the browser, `,` Settings › Trends (country, Mastodon instance,
+  sources on and off).
+
+**Word history** (`h` there, or `space x w` in the reader for the selection or the word here):
+one row per source, a sparkline with its lowest, highest and last value and the spike.
+
+- Wikipedia: daily (up to a year) or monthly views of the article the word finds, in the wiki
+  language and in English · GDELT: news articles a day (or an hour), back to 2017; GDELT allows
+  one request in five seconds · Google Books Ngram: printed per million words, yearly, up to
+  the corpus's last year (for `5y` and `all`). Google Trends' interest over time waits for its
+  official API (in alpha): its row says so.
+- `1`–`6` the span: 1d, 7d, 30d, 1y, 5y, all (`←` `→` shorter or longer), `/` another word,
+  `w` reads the Wikipedia article, `r` asks again, `c` adds a chart where kitty or Ghostty draw
+  pictures.
+- What the sources answer is kept in the data folder (`trends`) for some minutes (word
+  histories longer), so asking twice costs nothing. For other parts of the app, `trends.hot`
+  and `trends.spikes` give the same: "Nina Chuba: 15× usual Wikipedia views yesterday".
+
 ## Tables, captions and references
 
 Tables are drawn to fit the column: aligned columns, a thin rule under the header,
@@ -498,6 +649,64 @@ selection), the notes of this text (`space x n`), the notebook note (`space n m`
 BibTeX (`space c m`). A new message opens in Mail.app on macOS, or through a `mailto:` link in
 your mail program (`c` in the mail accounts screen switches); you check it and press
 send.
+
+## Blog
+
+A blog of Markdown posts, exported as a static website. Posts are notes in `Blog` of the
+vault (without a vault, `blog` in the data directory) and open in your editor like the
+notebook's. `space n b`:
+
+- `n` new post, `l` the posts (a new title starts one), `b` back to the post
+- `q` quote the selection, else the highlight at the top of the page, else the paragraph,
+  with its author, title, link and paragraph
+- `i` the highlighted image of the Images tab (saved to `Blog/media`, with alt text and its
+  credit as the caption), `m` audio or video, a file (copied to `Blog/media`) or an address,
+  `t` a link to the open text
+- `p` preview this post (drafts too), `e` export the site, `o` open it in the browser,
+  `,` settings: site title, author (empty by default), base URL, output folder, download
+  remote images, videos as links instead of players
+
+They go to the end of the current post: the one the editor shows, else the last one opened
+here; without one, the first asks for it. A post:
+
+```markdown
+---
+title: "A walk in the archive"
+date: 2026-12-06
+tags: [reading, archives]
+draft: false
+summary: "One line for the index and the feed."
+cover: media/cover.jpg
+---
+
+Text, *quotes*, [[Another post]] and ![alt text](media/photo.jpg "The caption").
+
+::audio[A caption](media/talk.mp3)
+::video[A caption](https://www.youtube.com/watch?v=…)
+::embed[A caption](https://vimeo.com/…)
+```
+
+New posts are drafts (`draft: true`) and are left out of the export until that says
+`false`. `![[file]]` works as in Obsidian; an image whose file is audio or video, or a
+YouTube, Vimeo or PeerTube address, becomes a player. YouTube plays from
+youtube-nocookie.com, Vimeo with `dnt=1`; or a link card instead (`,`). A lone image is a
+figure with its title as the caption.
+
+The export (default `blog-site` in the data directory) is rewritten each time; a folder
+that is not empty and was not exported here is refused:
+
+```text
+index.html             newest first, with summaries and covers
+posts/<slug>.html      one page per post
+tags/index.html        every tag; tags/<tag>.html its posts
+feed.xml               Atom (absolute links once the base URL is set)
+style.css              light and dark, no web fonts
+media/<slug>/          the local files the post uses
+```
+
+Links are relative, so the folder works from disk and on any static host (GitHub Pages,
+Netlify). No JavaScript, trackers or fonts from elsewhere. Remote images stay links unless
+downloading them is on.
 
 ## Playground
 

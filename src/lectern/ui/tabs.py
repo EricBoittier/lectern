@@ -3,7 +3,8 @@
 A tab is a *category* that searches several sources at once (💻 Code is
 GitHub and Hugging Face) or a single source (📚 Library, 📧 Mail, and the
 Gutenberg, Wikisource, Wikibooks and Internet Archive tabs, hidden at first).
-``in:hn`` (or ``kind:hn``) in the search box narrows a category to one source.
+``in:hn`` (or ``kind:hn``) in the search box narrows a category to one source;
+``in:music`` and ``in:video`` keep the audio or video sources of 🎵 Music & video.
 
 Which tabs are shown, and in what order, is a setting (Settings › Tabs),
 kept in the catalogue's meta table as ``tabs``: the tabs in order, those
@@ -22,6 +23,7 @@ from rich.cells import cell_len
 from textual import events
 from textual.widgets import Tabs
 
+from lectern import mediasources
 from lectern.images import NAMES as IMAGE_SOURCES
 from lectern.ui import symbols
 
@@ -32,6 +34,7 @@ CATEGORIES: dict[str, tuple[str, tuple[str, ...]]] = {
     "news": ("News", ("feeds", "hn", "reddit", "lobsters", "bsky", "mastodon", "lemmy", "devto", "frontpages")),
     "reference": ("Reference", ("wikipedia", "docs")),
     "images": ("Images", tuple(IMAGE_SOURCES)),
+    mediasources.CATEGORY: ("Music & video", tuple(mediasources.NAMES)),  # YouTube joins it with yt-dlp
     "web": ("Web", ("websearch", "browser")),
 }
 # Shorter names, used when the full ones do not fit (in plain mode; emoji mode keeps the emoji alone).
@@ -45,6 +48,8 @@ SHORT = {
     "commons": "Commons", "openverse": "OV", "nasa": "NASA", "met": "Met", "cleveland": "CMA", "smithsonian": "SI",
     "europeana": "EU", "iaimages": "IA img", "chan": "4ch", "deviantart": "DA", "danbooru": "Dan", "safebooru": "Safe",
     "unsplash": "Unspl", "pexels": "Pexels", "braveimages": "Brave", "flickr": "Flickr",
+    "media": "Media", "iaaudio": "IA audio", "iavideo": "IA films", "ovaudio": "OV audio", "commonsav": "Commons",
+    "peertube": "PeerTube", "podcasts": "Pods", "youtube": "YT",
 }
 TAB_PADDING = 2  # a space each side
 
@@ -52,11 +57,14 @@ META_KEY = "tabs"
 SPLIT_KEY = "tabs_split"  # the categories shown as their sources
 LAST_KEY = "last_tab"  # the tab in front when the app last ended
 # The tabs shown, in order, until the reader chooses otherwise; Mail only once an account exists.
-DEFAULT_ORDER = ("library", "papers", "code", "news", "reference", "images", "web", "mail")
+DEFAULT_ORDER = ("library", "papers", "code", "news", "reference", "images", "media", "web", "mail")
 # Shown only when switched on in Settings › Tabs.
 DEFAULT_HIDDEN = ("gutenberg", "wikisource", "wikibooks", "archive")
 # Names in the tab bar that differ from the source's own.
-LABELS = {"wikipedia": "Wiki", "websearch": "Web", "iaimages": "Archive images", "braveimages": "Brave images"}
+LABELS = {
+    "wikipedia": "Wiki", "websearch": "Web", "iaimages": "Archive images", "braveimages": "Brave images",
+    "iaaudio": "Archive audio", "iavideo": "Archive films", "commonsav": "Commons media",
+}
 NEEDS_ACCOUNT = "mail"
 # What in: (or kind:) takes to narrow a tab to one source.
 ALIASES = {
@@ -74,6 +82,19 @@ ALIASES = {
     "iaimages": "iaimages", "iaimg": "iaimages", "4chan": "chan", "chan": "chan", "deviantart": "deviantart", "da": "deviantart",
     "danbooru": "danbooru", "safebooru": "safebooru", "unsplash": "unsplash", "pexels": "pexels",
     "braveimages": "braveimages", "flickr": "flickr",
+    "iaaudio": "iaaudio", "iaa": "iaaudio", "librivox": "iaaudio", "etree": "iaaudio",
+    "iavideo": "iavideo", "iav": "iavideo", "iafilms": "iavideo", "ovaudio": "ovaudio", "ova": "ovaudio",
+    "commonsav": "commonsav", "commonsmedia": "commonsav", "peertube": "peertube", "pt": "peertube", "sepia": "peertube",
+    "podcast": "podcasts", "podcasts": "podcasts", "pod": "podcasts", "itunes": "podcasts", "youtube": "youtube", "yt": "youtube",
+}
+# Where a word names a source of the Images tab, its namesake of Music & video, there.
+ALSO = {"commons": "commonsav", "openverse": "ovaudio", "ov": "ovaudio"}
+# Words of in: (or kind:) that keep several sources of a tab: (the kind they are then told, if any; the sources).
+GROUPS = {
+    "audio": ("audio", mediasources.AUDIO_SOURCES), "sound": ("audio", mediasources.AUDIO_SOURCES),
+    "music": ("audio", mediasources.MUSIC_SOURCES),
+    **{word: ("video", mediasources.VIDEO_SOURCES) for word in ("video", "videos", "film", "films", "movies")},
+    "archive": ("", (mediasources.IA_AUDIO, mediasources.IA_VIDEO)), "ia": ("", (mediasources.IA_AUDIO, mediasources.IA_VIDEO)),
 }
 _NARROW = re.compile(r"(?<!\S)(in|kind):(\S+)", re.I)
 
@@ -118,11 +139,19 @@ def narrow(text: str, within: tuple[str, ...]) -> tuple[tuple[str, ...], str, st
     ``in:hn`` keeps one source of a category; ``kind:hn`` does too, when it names
     one (other kinds, such as kind:pr, are the source's own). Gutenberg counts
     as a member wherever Wikipedia is: the Wiki tab mixes its books in.
+    ``in:music`` or ``kind:video`` keep the tab's sources of a GROUPS, which are
+    told the kind (kind:audio, kind:video) to narrow their own searches.
     """
     allowed = set(within) | ({"gutenberg"} if "wikipedia" in within else set())
     for match in _NARROW.finditer(text):
         word, value = match.group(1).lower(), match.group(2).lower()
+        kind, group = GROUPS.get(value, ("", ()))
+        kept = tuple(source for source in within if source in group)
+        if kept:
+            return kept, (text[: match.start()] + (f"kind:{kind}" if kind else "") + text[match.end() :]).strip(), ""
         target = ALIASES.get(value)
+        if target not in allowed and ALSO.get(value) in allowed:
+            target = ALSO[value]
         if word == "kind" and target not in allowed:
             continue
         rest = (text[: match.start()] + text[match.end() :]).strip()

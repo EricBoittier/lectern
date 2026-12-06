@@ -28,13 +28,17 @@ BADGES = {
     "cleveland": ("🎭", "CMA"), "smithsonian": ("🦕", "SI"), "europeana": ("🏰", "EU"), "iaimages": ("🏺", "IAi"),
     "chan": ("🍀", "4ch"), "deviantart": ("🎨", "DA"), "danbooru": ("🖌", "Dan"), "safebooru": ("🖌", "Sfb"),
     "unsplash": ("📸", "Uns"), "pexels": ("🌅", "Pex"), "braveimages": ("🦁", "Brv"), "flickr": ("🌸", "Flk"),
+    # music and video (the Archive's own items keep 🏺 in rows)
+    "iaaudio": ("💿", "IAa"), "iavideo": ("📼", "IAv"), "ovaudio": ("🔊", "OVa"), "commonsav": ("🎼", "CoM"),
+    "peertube": ("📺", "PeT"), "podcasts": ("🎧", "Pod"), "youtube": ("🎬", "YT"),
 }
 # The tabs that group sources.
-CATEGORY_ICONS = {"papers": "📄", "code": "💻", "news": "📰", "reference": "📖", "images": "🖼", "web": "🌐"}
+CATEGORY_ICONS = {"papers": "📄", "code": "💻", "news": "📰", "reference": "📖", "images": "🖼", "media": "🎵", "web": "🌐"}
 # The top of the leader menu, by label.
 MENU_ICONS = {
     "find": "🔍", "jot a quick note": "📝", "notes": "📓", "cite": "❝", "open / web": "🌐", "AI chats": "🤖",
     "go to": "➜", "appearance": "🎨", "help": "?", "this text": "📖",
+    "music & video": "🎵",
 }
 PLAIN_WIDTH = 3  # the widest plain badge
 

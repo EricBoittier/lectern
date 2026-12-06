@@ -10,7 +10,7 @@ from email.utils import parsedate_to_datetime
 from typing import Callable
 from urllib.parse import urljoin, urlsplit
 
-from lectern import documents, net
+from lectern import documents, media, net
 from lectern import query as queries
 from lectern.catalog import Book
 from lectern.documents import local
@@ -98,8 +98,13 @@ def parse(data: bytes, url: str) -> tuple[str, list[tuple[str, Book]]]:
         if guid is not None:
             best.append((guid.text or "").strip())
         link = next((urljoin(url, href) for href in best if href), "")
+        enclosure = enclosure_of(entry, url)
+        if enclosure and urlsplit(link).scheme not in ("http", "https"):
+            link = enclosure[0]  # an episode without a page of its own
         if urlsplit(link).scheme not in ("http", "https"):
             continue
+        if enclosure and enclosure[0] != link:
+            media.enclosures[link] = enclosure
         body = text_of(entry, "encoded", "content", "description", "summary")
         if len(body) >= MIN_FULL_CONTENT:
             full_content[link] = body
@@ -107,6 +112,24 @@ def parse(data: bytes, url: str) -> tuple[str, list[tuple[str, Book]]]:
         title = plain(text_of(entry, "title")) or plain(body)[:80] or link
         items.append((when, make_book("web", link, title, authors=feed_title, issued=when[:10], summary=documents.fragment_text(body)[:4000])))
     return feed_title, items
+
+
+def enclosure_of(entry, base: str) -> tuple[str, str] | None:
+    """A podcast episode's audio or video: RSS's enclosure, Atom's link rel=enclosure, or media:content."""
+    for child in entry:
+        name = local(child)
+        if name == "enclosure":
+            address, mime = child.get("url") or "", child.get("type") or ""
+        elif name == "link" and child.get("rel") == "enclosure":
+            address, mime = child.get("href") or "", child.get("type") or ""
+        elif name == "content" and child.get("url"):  # media:content; Atom's content has no url
+            address, mime = child.get("url") or "", child.get("type") or child.get("medium", "") + "/"
+        else:
+            continue
+        address = urljoin(base, address.strip())
+        if address.startswith(("http://", "https://")) and media.track_for(address, mime=mime):
+            return address, mime
+    return None
 
 
 def subscribe(url: str, progress: net.Progress | None = None) -> Feed:

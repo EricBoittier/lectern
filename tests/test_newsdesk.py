@@ -427,3 +427,14 @@ async def test_settings_save_the_news_sources(catalog, tmp_path, monkeypatch):
         screen.query_one("#news-frontpages", Input).value = "bbc nowhere"
         screen.save_news()
         assert social.settings.frontpages == ("bbc", "lwn")  # refused
+
+
+def test_a_bluesky_post_of_a_dot_and_a_link_takes_the_link_title():
+    from lectern import bluesky
+
+    post = {
+        "uri": "at://did:plc:x/app.bsky.feed.post/1", "author": {"handle": "someone.bsky.social"},
+        "record": {"text": ".", "createdAt": "2026-12-05T10:00:00Z"},
+        "embed": {"$type": "app.bsky.embed.external#view", "external": {"uri": "https://example.org/a", "title": "A report on emissions"}},
+    }
+    assert bluesky.post_book(post).title == "A report on emissions"

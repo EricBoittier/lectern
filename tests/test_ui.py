@@ -414,3 +414,26 @@ def test_room_for_chats_and_the_web():
     assert set(leader.menu_for(True, False, (App(), Reader()))["k"][1]) == {"k", "q"}
     assert "k" not in leader.menu_for(False, True, ())  # no chats yet: not drawn
     assert "y" not in leader.COMMON and leader.COMMON["g"][1]["p"][1] is leader.PLAYGROUND
+
+
+async def test_a_paste_on_the_list_opens_an_address_or_searches_words(app, monkeypatch):
+    from textual import events
+    from textual.widgets import Input
+
+    from lectern.app import is_location
+
+    assert is_location("https://example.org/a") and is_location("arXiv:1706.03762") and is_location("10.1038/nature14539")
+    assert not is_location("pride and prejudice") and not is_location("austen")
+    opened = []
+    monkeypatch.setattr(app, "open_location", opened.append)
+    async with app.run_test(size=(120, 30)) as pilot:
+        await pilot.pause()
+        screen = app.screen
+        assert isinstance(screen, MainScreen) and not screen.query_one("#query", Input).has_focus
+        screen.post_message(events.Paste(" https://example.org/page \n"))
+        await pilot.pause()
+        assert opened == ["https://example.org/page"]
+        screen.post_message(events.Paste("pride\nand  prejudice"))
+        await pilot.pause()
+        box = screen.query_one("#query", Input)
+        assert box.value == "pride and prejudice" and box.has_focus and opened == ["https://example.org/page"]

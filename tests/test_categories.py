@@ -43,7 +43,9 @@ def book(source: str, key: str, title: str):
 def test_categories_group_sources_and_old_layouts_still_load():
     meta: dict[str, str] = {}
     get = lambda key, default="": meta.get(key, default)  # noqa: E731
-    assert [tab for tab, on in tabs.layout(get) if on and tab != "gutenberg"][:7] == ["library", "papers", "code", "news", "reference", "images", "web"]
+    assert [tab for tab, on in tabs.layout(get) if on and tab != "gutenberg"][:8] == [
+        "library", "papers", "code", "news", "reference", "images", "media", "web",
+    ]
     every = {source for tab in tabs.all_tabs(get) for source in tabs.members(tab)}
     assert every == set(sources.SEARCHABLE)  # every source is reachable from some tab
     # a layout saved before categories: each source stands for its category, where it stood
@@ -128,11 +130,11 @@ async def test_tab_bar_fits_with_emoji_and_narrows_to_emoji_alone(app):
         assert labels["code"] == f"{number} 💻 Code" and labels["news"] == f"{number + 1} 📰 News"
         assert "GitHub + Hugging Face" in str(bar.query_one("#code").tooltip)
     narrow = LecternApp(db_path=app.db_path)
-    async with narrow.run_test(size=(34, 30)) as pilot:
+    async with narrow.run_test(size=(38, 30)) as pilot:  # nine tabs of an emoji each (four cells) and a little room
         await pilot.pause(0.2)
         bar = narrow.screen.query_one("#sources")
         labels = {tab.id: tab.label_text for tab in bar.query(Tab)}
-        assert sum(cell_len(text) + tabs.TAB_PADDING for text in labels.values()) <= 34
+        assert sum(cell_len(text) + tabs.TAB_PADDING for text in labels.values()) <= 38
         assert labels["code"].endswith("💻"), labels
         for tab in bar.query(Tab):  # the widget is as wide as the cells of its label
             assert tab.outer_size.width == cell_len(tab.label_text) + tabs.TAB_PADDING

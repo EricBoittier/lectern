@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import httpx
 
-from lectern import activity, browsers, docs, documents, feeds, github, gutenberg, holdings, htmltext, huggingface, images, mail, net, news, newsdesk, papers, remote, websearch
+from lectern import activity, browsers, docs, documents, feeds, github, gutenberg, holdings, htmltext, huggingface, images, mail, mediasources, net, news, newsdesk, papers, remote, websearch
 from lectern import query as queries
 from lectern.catalog import Book
 from lectern.net import BookNotAvailable, Progress
@@ -43,9 +43,10 @@ SEARCHABLE = {
     GUTENBERG: "Gutenberg", **WIKIS, ARCHIVE: "Internet Archive",
     "arxiv": "arXiv", "epmc": "Europe PMC", "hn": "Hacker News", **newsdesk.NAMES, "github": "GitHub",
     "hf": "Hugging Face", FEEDS: "Feeds", MAIL: "Mail", "docs": "Docs", LIBRARY: holdings.NAME,
-    WEBSEARCH: websearch.NAME, BROWSER: browsers.NAME, **images.NAMES,
+    WEBSEARCH: websearch.NAME, BROWSER: browsers.NAME, **images.NAMES, **mediasources.NAMES,
 }
-NAMES = {**SEARCHABLE, WEB: "Web"}
+# YouTube is searchable only with yt-dlp on the PATH (mediasources.configure), but always has a name.
+NAMES = {**SEARCHABLE, WEB: "Web", mediasources.YOUTUBE: mediasources.YOUTUBE_NAME}
 # The filters each source understands; see query.unsupported.
 SUPPORTED = {
     **{wiki: ("sort", "fields", "exclusion") for wiki in WIKIS},
@@ -63,9 +64,10 @@ SUPPORTED = {
     BROWSER: ("dates", "sort", "fields", "exclusion"),
     **newsdesk.SUPPORTED,
     **{source: ("exclusion",) for source in images.NAMES},
+    **mediasources.SUPPORTED,
 }
 # Sources that have something to show without a query.
-ALWAYS_LISTED = {GUTENBERG, "hn", "github", "hf", FEEDS, "docs", MAIL, LIBRARY, BROWSER, *newsdesk.NAMES, *images.NAMES}
+ALWAYS_LISTED = {GUTENBERG, "hn", "github", "hf", FEEDS, "docs", MAIL, LIBRARY, BROWSER, *newsdesk.NAMES, *images.NAMES, *mediasources.NAMES}
 # Sources whose long works are split into subpages (Dracula/Chapter 1, ...).
 SPLIT_WORKS = {"wikisource", "wikibooks"}
 
@@ -109,6 +111,9 @@ def search(
         return websearch.search(query.raw, tick)
     if images.handles(source):
         return images.search(source, " ".join(query.words), tick, warn)
+    if mediasources.handles(source):  # without words, what each features
+        with net.client() as http:
+            return mediasources.search(http, source, query, tick, warn)
     if not query.words and not (source in ("arxiv", "epmc", ARCHIVE) and not query.empty) and source not in ALWAYS_LISTED:
         return []
     if source == "github":
@@ -173,6 +178,10 @@ def _search_wiki(http: httpx.Client, source: str, query: Query, language: str, t
     ]
 
 
+# kind:audio and kind:video search the Archive's recordings and films, to play (see media).
+ARCHIVE_MEDIA = {"audio": "audio OR etree", "music": "audio OR etree", "video": "movies", "movies": "movies", "film": "movies"}
+
+
 def archive_query(query: str | Query) -> str:
     """Every word must occur in the title, creator or subject."""
     query = queries.parse(query)
@@ -186,13 +195,14 @@ def archive_query(query: str | Query) -> str:
         terms.append(f"date:[{first.isoformat()} TO {last.isoformat()}]")
     if query.language:
         terms.append(f"language:({query.language})")
+    playing = ARCHIVE_MEDIA.get(query.kind)
     terms += [
-        "mediatype:texts",
-        "(format:DjVuTXT OR collection:gutenberg)",  # with a text to read
+        f"mediatype:({playing})" if playing else "mediatype:texts",
+        *([] if playing else ["(format:DjVuTXT OR collection:gutenberg)"]),  # with a text to read
         "NOT access-restricted-item:true",  # lending library, not downloadable
         "NOT item_size:[2000000000 TO 99999999999999]",  # dumps of whole collections
     ]
-    if query.kind != "any":
+    if query.kind != "any" and not playing:
         terms.append(f"NOT collection:({' OR '.join(PICTURE_COLLECTIONS)})")
     return " AND ".join(terms)
 
@@ -213,13 +223,19 @@ def _joined(value) -> str:
     return "; ".join(map(str, value)) if isinstance(value, list) else str(value or "")
 
 
+def _playing(mediatype) -> str:
+    """The mediatype of an Archive item that plays (audio, etree, movies), kept in its bookshelves; else ""."""
+    value = _joined(mediatype)
+    return value if value in ("audio", "etree", "movies") else ""
+
+
 def _search_archive(http: httpx.Client, query: Query, tick: Tick) -> list[Book]:
     order = {"new": "date desc", "old": "date asc", "title": "titleSorter asc"}.get(query.sort, "downloads desc")
     data = remote.get_json(
         http,
         "https://archive.org/advancedsearch.php",
         [("q", archive_query(query))]
-        + [("fl[]", f) for f in ("identifier", "title", "creator", "language", "date", "subject", "description")]
+        + [("fl[]", f) for f in ("identifier", "title", "creator", "language", "date", "subject", "description", "mediatype")]
         + [("sort[]", order), ("rows", str(2 * SEARCH_LIMIT)), ("output", "json")],
         tick, MAX_SEARCH_WAIT,
     )
@@ -229,6 +245,7 @@ def _search_archive(http: httpx.Client, query: Query, tick: Tick) -> list[Book]:
             authors=_joined(doc.get("creator")), language=_joined(doc.get("language")),
             subjects=_joined(doc.get("subject")), issued=_joined(doc.get("date"))[:10],
             summary=documents.fragment_text(_joined(doc.get("description")))[:4000],
+            bookshelves=_playing(doc.get("mediatype")),
         )
         for doc in data.get("response", {}).get("docs", [])
     ]
@@ -252,6 +269,8 @@ def fetch(book: Book, dest: Path, progress: Progress | None = None) -> Path:
     picture = images.result_of(book)
     if picture is not None:  # an image read as a text: what is known of it
         return net.write_atomic(dest, images.describe(picture).plain.encode("utf-8", "replace"))
+    if mediasources.handles(book.source):  # music or video read as a text: what is known of it
+        return net.write_atomic(dest, mediasources.text_of(book).encode("utf-8", "replace"))
     if book.source == LIBRARY:
         content = holdings.fetch_text(book.key, tick)
         if not content.strip():
@@ -499,7 +518,9 @@ def open_location(value: str, dest_for: Callable[[int], Path], progress: Progres
             elif source == ARCHIVE:
                 meta = remote.get_json(http, f"https://archive.org/metadata/{quote(key, safe='')}/metadata", tick=tick)
                 meta = meta.get("result") or {}
-                return make_book(ARCHIVE, key, _joined(meta.get("title")) or key, authors=_joined(meta.get("creator")))
+                return make_book(
+                    ARCHIVE, key, _joined(meta.get("title")) or key, authors=_joined(meta.get("creator")), bookshelves=_playing(meta.get("mediatype")),
+                )
             else:
                 books = {"arxiv": papers.search_arxiv, "epmc": papers.search_epmc}[source](http, key, tick)
                 if not books and source == "arxiv":  # too new to be registered; the paper itself may be there
