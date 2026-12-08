@@ -135,9 +135,12 @@ def from_entry(para: str) -> Reference:
     years = [stated.group(1)] if stated else _YEAR.findall(bare)
     title_match = _TITLE.search(body)
     authors: tuple[str, ...] = ()
+    apa = re.match(r"(.+?)\s\((?:1[5-9]\d\d|20\d\d)[a-z]?\)\.?\s+(.+?)(?:\.\s|\.?$)", bare.strip())
     if title_match:
         title = title_match.group(1).strip().rstrip(".,")
         head = body[: title_match.start()]
+    elif apa:  # Authors (2014). Title. Venue — the APA way
+        head, title = apa.group(1), apa.group(2)
     else:  # Authors. Title. Venue — the arXiv and ACM way
         parts = [part.strip() for part in re.split(r"(?<![\s.][A-Z])\.\s+", body) if part.strip()]
         title = parts[1] if len(parts) >= 3 else (parts[0] if parts else body)

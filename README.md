@@ -580,8 +580,15 @@ in the text stay as they are, dimmed (Wikipedia's are now kept).
 
 🖱 Click a marker (`[12]`) to go to its entry, `b` to come back. Click an entry for:
 🔗 `o` open it (arXiv, else DOI, else URL) · ❝ `b` add it to the notebook's
-`references.bib` (once; its `[@key]` is copied) · 📋 `y` its BibTeX · 📚 `z` to Zotero.
+`references.bib` (once; its `[@key]` is copied) · 📋 `y` its BibTeX · 📚 `z` to Zotero ·
+🔎 `s` search for it online.
 With the keyboard: `v`, move onto it, then `f` (follow or open), `+` (add), `B`, `z`.
+
+An entry without a DOI, arXiv number or address is looked up on Crossref (by the whole
+entry) and arXiv (by its title); `o` on such an entry searches too. An answer that
+clearly agrees (title, first author, year) replaces the entry in the menu at once;
+otherwise pick one from the list. Opening, adding to `references.bib`, BibTeX and Zotero
+then use what was found, with its DOI or arXiv number.
 
 **Texts saved before this change** keep their old look until downloaded again with `r`
 (tables written as `a | b | c` are still drawn as tables). Downloading again changes the

@@ -875,8 +875,12 @@ class ReferenceMenu(ModalScreen[str | None]):
         Binding("b,plus", "dismiss('add')", "Add to BibTeX"),
         Binding("y", "dismiss('bibtex')", "Copy BibTeX"),
         Binding("z", "dismiss('zotero')", "Zotero"),
+        Binding("s", "dismiss('find')", "Search online"),
     ]
-    CHOICES = (("open", "🔗  o  open it"), ("add", "❝  b  add to references.bib"), ("bibtex", "📋  y  BibTeX"), ("zotero", "📚  z  send to Zotero"))
+    CHOICES = (
+        ("open", "🔗  o  open it"), ("add", "❝  b  add to references.bib"), ("bibtex", "📋  y  BibTeX"),
+        ("zotero", "📚  z  send to Zotero"), ("find", "🔎  s  search for it online"),
+    )
 
     DEFAULT_CSS = """
     ReferenceMenu { align: center middle; }
@@ -885,18 +889,67 @@ class ReferenceMenu(ModalScreen[str | None]):
     ReferenceMenu .hint { color: $text-muted; }
     """
 
-    def __init__(self, reference: citation.Reference) -> None:
+    def __init__(self, reference: citation.Reference, found: str = "") -> None:
         super().__init__()
         self.reference = reference
+        self.found = found  # where a search found it, if it did
 
     def compose(self) -> ComposeResult:
         from lectern import bibliography
 
-        where = bibliography.target(self.reference) or "no DOI, arXiv number or address"
+        where = bibliography.target(self.reference) or "no DOI, arXiv number or address · s to search for it"
+        if self.found:
+            where = f"found on {self.found}: {where}"
         with Vertical():
             yield Static(Text(self.reference.title or "(untitled)", style="bold"), markup=False)
             yield Static(where, classes="hint", markup=False)
             yield OptionList(*(Option(label) for _, label in self.CHOICES), id="reference-choices")
+
+    def on_mount(self) -> None:
+        from lectern import bibliography
+
+        options = self.query_one(OptionList)
+        options.focus()
+        if not bibliography.target(self.reference):
+            options.highlighted = [choice for choice, _ in self.CHOICES].index("find")
+
+    @on(OptionList.OptionSelected)
+    def _chosen(self, event: OptionList.OptionSelected) -> None:
+        event.stop()
+        self.dismiss(self.CHOICES[event.option_index][0])
+
+
+class FoundReferences(ModalScreen[int | None]):
+    """What a search found for a reference: pick the one it is."""
+
+    BINDINGS = [Binding("escape,q", "dismiss(None)", "Close")]
+
+    DEFAULT_CSS = """
+    FoundReferences { align: center middle; }
+    FoundReferences > Vertical { width: 100; max-width: 95%; height: auto; max-height: 85%; border: round $primary; background: $surface; padding: 0 1; }
+    FoundReferences OptionList { height: auto; max-height: 30; border: none; }
+    FoundReferences .hint { color: $text-muted; }
+    """
+
+    def __init__(self, title: str, matches: list) -> None:
+        super().__init__()
+        self.heading = title
+        self.matches = matches  # refsearch.Match, best first
+
+    def compose(self) -> ComposeResult:
+        rows = []
+        for match in self.matches:
+            found = match.reference
+            names = found.authors[0].split(",")[0] + (" et al." if len(found.authors) > 1 else "") if found.authors else ""
+            line = " · ".join(part for part in (names, found.year, found.container or found.publisher) if part)
+            rows.append(Option(Text.assemble(
+                (f"{round(match.score * 100):3d}%  ", "dim"), (found.title, "bold"), "\n      ",
+                (f"{line} · {match.source}: {found.arxiv or found.doi}", "dim"),
+            )))
+        with Vertical():
+            yield Static(Text.assemble("Found for ", (self.heading or "(untitled)", "italic")), markup=False)
+            yield OptionList(*rows, id="found-references")
+            yield Static("enter take this one · esc none of them", classes="hint")
 
     def on_mount(self) -> None:
         self.query_one(OptionList).focus()
@@ -904,7 +957,7 @@ class ReferenceMenu(ModalScreen[str | None]):
     @on(OptionList.OptionSelected)
     def _chosen(self, event: OptionList.OptionSelected) -> None:
         event.stop()
-        self.dismiss(self.CHOICES[event.option_index][0])
+        self.dismiss(event.option_index)
 
 
 class BibtexScreen(ModalScreen[None]):
@@ -2881,20 +2934,28 @@ class ReaderScreen(Screen):
         app.open_location(message.url)
 
     def on_book_view_reference_action(self, message: BookView.ReferenceAction) -> None:
-        """An entry of the references: open it, show its BibTeX, or send it to Zotero."""
+        """An entry of the references: open it, show its BibTeX, send it to Zotero, or find it online."""
+        from lectern import bibliography
+
+        entry = self.view.paras[message.paragraph]
+        self._reference_action(bibliography.from_entry(entry), message.action, entry)
+
+    def _reference_action(self, reference: citation.Reference, action: str, entry: str, found: str = "") -> None:
         from lectern import bibliography
 
         app = self.app
         assert isinstance(app, LecternApp)
-        reference = bibliography.from_entry(self.view.paras[message.paragraph])
-        if message.action == "menu":
-            def chosen(action: str | None) -> None:
-                if action:
-                    self.on_book_view_reference_action(BookView.ReferenceAction(message.paragraph, action))
+        if action == "menu":
+            def chosen(choice: str | None) -> None:
+                if choice:
+                    self._reference_action(reference, choice, entry, found)
 
-            app.push_screen(ReferenceMenu(reference), chosen)
+            app.push_screen(ReferenceMenu(reference, found), chosen)
             return
-        if message.action == "add":
+        if action == "find":
+            self._find_reference(reference, entry)
+            return
+        if action == "add":
             try:
                 key, new = notebook.add_reference(notebook.directory(app.notes), reference)
             except OSError as exc:
@@ -2903,17 +2964,18 @@ class ReaderScreen(Screen):
             app.copy_to_clipboard(f"[@{key}]")
             app.notify(f"❝ [@{key}] {'added to' if new else 'already in'} references.bib · key copied")
             return
-        if message.action == "open":
+        if action == "open":
             target = bibliography.target(reference)
             if target:
                 app.open_location(target)
             else:
-                app.notify("This reference has no DOI, arXiv number or address")
-        elif message.action == "bibtex":
-            entry = citation.bibtex(reference)
-            app.copy_to_clipboard(entry)
-            app.push_screen(BibtexScreen(f"BibTeX for “{reference.title[:60]}”", entry))
-        elif message.action == "zotero":
+                app.notify("No DOI, arXiv number or address: searching for it")
+                self._find_reference(reference, entry)
+        elif action == "bibtex":
+            text = citation.bibtex(reference)
+            app.copy_to_clipboard(text)
+            app.push_screen(BibtexScreen(f"BibTeX for “{reference.title[:60]}”", text))
+        elif action == "zotero":
 
             def send() -> None:
                 try:
@@ -2924,6 +2986,36 @@ class ReaderScreen(Screen):
                     app.call_from_thread(app.notify, f"Added “{reference.title[:60]}” to Zotero")
 
             app.run_worker(send, thread=True)
+
+    def _find_reference(self, reference: citation.Reference, entry: str) -> None:
+        """Search Crossref and arXiv for an entry; the reference found replaces it in the menu."""
+        from lectern import refsearch
+
+        app = self.app
+        assert isinstance(app, LecternApp)
+        app.notify(f"🔎 Searching for “{reference.title[:60]}”…", timeout=4)
+
+        def show(matches: list) -> None:
+            def take(match) -> None:
+                self._reference_action(refsearch.merge(reference, match.reference), "menu", entry, match.source)
+
+            if not matches:
+                app.notify(f"Found nothing like “{reference.title[:60]}”", timeout=6)
+            elif sure := refsearch.sure(matches):
+                take(sure)
+            else:
+                app.push_screen(FoundReferences(reference.title, matches), lambda index: index is not None and take(matches[index]))
+
+        def search() -> None:
+            try:
+                with net.client() as http:
+                    matches = refsearch.find(http, reference, entry)
+            except Exception as exc:
+                app.call_from_thread(app.notify, f"Search failed: {net.describe(exc)}", severity="error", timeout=8)
+                return
+            app.call_from_thread(show, matches)
+
+        app.run_worker(search, thread=True, group="refsearch")
 
     def action_obsidian(self) -> None:
         app = self.app
