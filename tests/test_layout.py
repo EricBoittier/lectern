@@ -495,3 +495,16 @@ async def test_highlights_are_continuous_across_justified_spaces(app):
         last = next(i for i in range(y, len(view.lines)) if view.lines[i + 1][1] == "")
         tail = cells(view.render_line(last - int(view.scroll_offset.y)))[len(view.lines[last][1]) + 1 :]
         assert tail and all(style.bgcolor != text_cells[0][1].bgcolor for _, style in tail)  # not the padding
+
+
+async def test_a_wrapped_link_is_whole_on_every_line(app):
+    url = "https://upload.wikimedia.org/wikipedia/commons/thumb/a/a1/" + "Long_name_" * 12 + ".jpg"
+    paths.book_path(84).write_text(f"A picture at {url}, and more words after it.\n\n" + TEXT, encoding="utf-8")
+    async with app.run_test(size=(60, 30)) as pilot:
+        view = await reader(app, pilot, Settings(justify=True, hyphens=True))
+        rows = [y for y, (para, _) in enumerate(view.lines) if para == 0]
+        linked = [y for y in rows if any(style and style.link for _, style in cells(view.render_line(y)))]
+        assert len(linked) > 2  # wrapped over several lines
+        for y in linked:  # the terminal opens the whole address from any of them
+            assert {style.link for _, style in cells(view.render_line(y)) if style and style.link} == {url}
+            assert not view._flags[y] & HYPHEN  # no hyphen drawn into it

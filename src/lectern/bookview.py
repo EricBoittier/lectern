@@ -410,7 +410,10 @@ class BookView(ScrollView):
                 if later and prose:
                     flag = JUSTIFY if justify else 0
                     end, content = self.starts[y] + len(line), self.paras[para]
-                    if settings.hyphens and end < len(content) and not content[end].isspace() and not line.endswith(("-", "‐", "–", "—", "/")):
+                    if (
+                        settings.hyphens and end < len(content) and not content[end].isspace()
+                        and not line.endswith(("-", "‐", "–", "—", "/")) and not inside_link(content, end)
+                    ):  # no hyphen drawn into a web address
                         flag |= HYPHEN
                     flags[y] = flag
                 later = True
@@ -1323,6 +1326,8 @@ class BookView(ScrollView):
         if row is not None:
             layers += self._table_layers(row, len(line))
         layers += [(a, b, style) for start, end, style in base_spans for a, b in place(start, end)]
+        # the whole address on every line it is wrapped over, so the terminal opens all of it
+        layers += [(a, b, Style(link=url)) for start, end, url in link_spans(self.paras[para]) for a, b in place(start, end)]
         aids = self.aids if self.aids and self.aids.settings.enabled else None
         if self.ruler is not None and self.aids:
             if index != self.ruler:  # the ruler: everything else steps back
@@ -1396,9 +1401,25 @@ class BookView(ScrollView):
 _LINK = re.compile(r"https?://[^\s<>\"')\]]+")
 
 
+def link_spans(para: str) -> list[tuple[int, int, str]]:
+    """The web addresses of a paragraph and where each is, without trailing punctuation."""
+    if "://" not in para:
+        return []
+    spans = []
+    for match in _LINK.finditer(para):
+        url = match.group(0).rstrip(".,;:!?")
+        spans.append((match.start(), match.start() + len(url), url))
+    return spans
+
+
 def link_at(para: str, offset: int) -> str | None:
     """The web address that ``offset`` of a paragraph falls in, without trailing punctuation."""
-    for match in _LINK.finditer(para):
-        if match.start() <= offset < match.end():
-            return match.group(0).rstrip(".,;:!?")
+    for start, end, url in link_spans(para):
+        if start <= offset < end:
+            return url
     return None
+
+
+def inside_link(para: str, offset: int) -> bool:
+    """Whether a line break at ``offset`` splits a web address."""
+    return any(start < offset < end for start, end, _ in link_spans(para))
