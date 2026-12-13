@@ -24,6 +24,12 @@ def test_application_cursor_keys():
     assert key_bytes("up", None, application=True) == b"\x1bOA"
 
 
+@pytest.mark.parametrize("key, expected", [("full_stop", b"."), ("comma", b","), ("exclamation_mark", b"!"), ("shift+question_mark", b"?")])
+def test_punctuation_named_without_text_is_typed(key, expected):
+    # kitty's keyboard protocol may send punctuation (dictation does) with no text
+    assert key_bytes(key, None) == expected
+
+
 @pytest.fixture
 def app(catalog, tmp_path, monkeypatch):
     monkeypatch.setenv("LECTERN_DATA", str(tmp_path))

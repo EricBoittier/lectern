@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 import termios
+import unicodedata
 from typing import Callable
 
 import pyte
@@ -70,7 +71,14 @@ def key_bytes(key: str, character: str | None, application: bool = False) -> byt
         return b"\x1b" + key_bytes(rest, rest if len(rest) == 1 else None, application)
     if character:
         return character.encode()
-    return name.encode() if len(name) == 1 else b""
+    if len(name) == 1:
+        return name.encode()
+    # Punctuation can arrive as a key name alone (kitty's keyboard protocol
+    # omits the text, as dictation does): "full_stop" is ".", "comma" is ","
+    try:
+        return unicodedata.lookup(name.replace("_", " ").upper()).encode()
+    except KeyError:
+        return b""
 
 
 class _Screen(pyte.Screen):
